@@ -22,11 +22,11 @@ const describe = (blocks: readonly Block[]) =>
     .filter(Boolean)
     .join('  ')
 
-let chain: Promise<unknown> = Promise.resolve()
+type Queue = { chain: Promise<unknown> }
 
 // One pane process at a time keeps the lines in order; a hook never waits for it.
-function pane($: EngineInterface, ...args: string[]) {
-  chain = chain
+const pane = ($: EngineInterface, q: Queue, ...args: string[]) => {
+  q.chain = q.chain
     .then(async () => {
       const dir = await $.env.get('REXCRAFT_DIR')
       return $.process.run([dir ? `${dir}/bin/rexcraft-pane` : `${$.plugin.root}/../bin/rexcraft-pane`, ...args])
@@ -35,13 +35,21 @@ function pane($: EngineInterface, ...args: string[]) {
 }
 
 export const register: Register = on => {
-  const known = new Set<string>()
+  const known = new Map<string, string>()
+  const seen = new Map<string, number>()
+  const queue: Queue = { chain: Promise.resolve() }
+
   on('agent.spawn', async ($, e, next) => {
     const res = await next(e)
     try {
+      const meta = e as { isTeammate?: boolean; workflow?: unknown }
+      if (meta.isTeammate || meta.workflow) return res
       if (res.agentId && (await $.env.get('REX_BLOCK'))) {
-        known.add(res.agentId)
-        pane($, 'open', 'claude', res.agentId, `${e.subagentType}: ${e.description}`)
+        const n = (seen.get(res.agentId) ?? 0) + 1
+        seen.set(res.agentId, n)
+        const paneId = n === 1 ? res.agentId : `${res.agentId}-${n}`
+        known.set(res.agentId, paneId)
+        pane($, queue, 'open', 'claude', paneId, `${e.subagentType}: ${e.description}`)
       }
     } catch {}
     return res
@@ -49,9 +57,11 @@ export const register: Register = on => {
 
   on('session.append', async ($, e, next) => {
     try {
-      if (e.agentId && known.has(e.agentId)) {
-        const text = describe(e.message.content as Block[])
-        if (text) pane($, 'line', 'claude', e.agentId, text)
+      const paneId = e.agentId ? known.get(e.agentId) : undefined
+      const msg = e.message as { type?: string; isMeta?: boolean; content?: Block[] }
+      if (paneId && !msg.isMeta && msg.type !== 'attachment' && msg.type !== 'system' && Array.isArray(msg.content)) {
+        const text = describe(msg.content)
+        if (text) pane($, queue, 'line', 'claude', paneId, text)
       }
     } catch {}
     return next(e)
@@ -59,7 +69,11 @@ export const register: Register = on => {
 
   on('agent.report', async ($, e, next) => {
     try {
-      if (known.delete(e.agentId)) pane($, 'done', 'claude', e.agentId, e.text)
+      const paneId = known.get(e.agentId)
+      if (paneId) {
+        known.delete(e.agentId)
+        pane($, queue, 'done', 'claude', paneId, e.text)
+      }
     } catch {}
     return next(e)
   }).catch(($, e, next) => next(e))

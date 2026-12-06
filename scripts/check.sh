@@ -4,6 +4,8 @@ set -u
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT" || exit 1
+# shellcheck source=lib.sh
+. "$ROOT/scripts/lib.sh"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 FAILED=0
@@ -57,20 +59,21 @@ else
   skip "claude plugin validate and test (claude not installed)"
 fi
 
+REX_BIN="$(find_rex 2>/dev/null || true)"
 config_load() { # config path
-  REXCRAFT_CONFIG="$1" rex config check "$TMP/init.lua" > "$TMP/cc.log" 2>&1 || { cat "$TMP/cc.log"; return 1; }
+  REXCRAFT_CONFIG="$1" "$REX_BIN" config check "$TMP/init.lua" > "$TMP/cc.log" 2>&1 || { cat "$TMP/cc.log"; return 1; }
   if grep -E '^(warning|error) ' "$TMP/cc.log"; then return 1; fi
   return 0
 }
-if command -v rex >/dev/null 2>&1; then
+if [ -n "$REX_BIN" ]; then
   cat > "$TMP/init.lua" <<LUA
 package.path = "$ROOT/lua/?.lua;$ROOT/lua/?/init.lua;" .. package.path
 require("rexcraft").setup()
 LUA
   step "config load (defaults)" config_load /nonexistent
   [ -f tests/fixtures/config.lua ] && step "config load (fixture)" config_load "$ROOT/tests/fixtures/config.lua"
-  [ -f tests/unit.lua ] && step "rex do tests/unit.lua" rex do tests/unit.lua
-  [ -f scripts/keytable.lua ] && step "rex do keytable check" rex do scripts/keytable.lua check=1
+  [ -f tests/unit.lua ] && step "rex do tests/unit.lua" "$REX_BIN" do tests/unit.lua
+  [ -f scripts/keytable.lua ] && step "rex do keytable check" "$REX_BIN" do scripts/keytable.lua check=1
 else
   skip "config load and rex scripts (rex not installed)"
 fi
@@ -79,9 +82,10 @@ docs_ok() { # README stays short; every relative link in README and docs resolve
   local f l d rc=0
   for f in README.md docs/*.md; do
     d="$(dirname "$f")"
-    for l in $(grep -oE '\]\([^)#: ]+[)#]' "$f" | sed 's/^](//; s/[)#]$//'); do
+    while IFS= read -r l; do
+      [ -n "$l" ] || continue
       [ -e "$d/$l" ] || { echo "$f: broken link $l"; rc=1; }
-    done
+    done < <(grep -oE '\]\([^)#: ]+[)#]' "$f" | sed 's/^](//; s/[)#]$//')
   done
   return $rc
 }
@@ -99,10 +103,13 @@ step "no leaked test watchers" no_leaks
 
 if [ "$HYGIENE" = 1 ]; then
   hygiene() {
-    local out
+    local out extra
     local deny='/Users/[a-z]'
-    [ -f .hygiene.local ] && deny="$deny|$(paste -sd'|' .hygiene.local)"
-    out="$(git ls-files | grep -vE '^tasks/|^scripts/check.sh$' | xargs grep -nIE "$deny")"
+    if [ -f .hygiene.local ]; then
+      extra="$(awk 'NF' .hygiene.local | paste -sd'|' -)"
+      [ -n "$extra" ] && deny="$deny|$extra"
+    fi
+    out="$(git ls-files -z | grep -zvE '^tasks/|^scripts/check.sh$' | xargs -0 grep -nIE "$deny")"
     [ -z "$out" ] || { echo "$out"; return 1; }
   }
   step "hygiene" hygiene

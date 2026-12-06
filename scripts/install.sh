@@ -148,14 +148,14 @@ COMP_LINE="${COMPS// /,}"
 d="${OPT_PROJECTS:-$(old_str projects_dir)}"
 if [ -z "$d" ]; then if [ -d "$HOME/Projects" ]; then d="$HOME/Projects"; else d="$HOME"; fi; fi
 PROJECTS="$(ask "Projects directory" "$d")"
-PROJECTS="${PROJECTS/#\~/$HOME}"
+case "$PROJECTS" in \~) PROJECTS="$HOME" ;; \~/*) PROJECTS="$HOME/${PROJECTS:2}" ;; esac
 
 avail=""
 for a in $AGENTS; do
   case "$a" in shell) avail="$avail shell" ;; *_plan) has "$avail" "${a%_plan}" && avail="$avail $a" ;; *) command -v "$a" >/dev/null 2>&1 && avail="$avail $a" ;; esac
 done
 d="${OPT_AGENT:-$(old_str default_agent)}"
-[ -n "$d" ] || { has "$avail" agy && d=agy || d="$(printf '%s' "$avail" | awk '{print $1}')"; }
+{ [ -n "$d" ] && has "$avail" "$d"; } || { has "$avail" agy && d=agy || d="$(printf '%s' "$avail" | awk '{print $1}')"; }
 if [ -n "$OPT_AGENT" ]; then
   has "$AGENTS" "$OPT_AGENT" || { echo "Error: unknown agent '$OPT_AGENT' (one of: $AGENTS)" >&2; exit 2; }
   AGENT="$OPT_AGENT"
@@ -196,7 +196,7 @@ echo "  checkout:      $REPO_DIR"
 ask_yn "Apply?" y || { echo "Aborted; nothing changed."; exit 1; }
 
 echo "==> Applying"
-chmod +x "$REPO_DIR"/scripts/*.sh "$REPO_DIR/agy-plugin/scripts/rex-bridge.sh" "$REPO_DIR/install.sh" 2>/dev/null || true
+chmod +x "$REPO_DIR"/scripts/*.sh "$REPO_DIR"/bin/rexcraft* "$REPO_DIR/agy-plugin/scripts/rex-bridge.sh" "$REPO_DIR/install.sh" 2>/dev/null || true
 
 safe_link "$REPO_DIR/lua/rexcraft" "$CONF_DIR/rexcraft"
 mkdir -p "$CONF_DIR"
@@ -224,6 +224,8 @@ done
 if has "$COMPS" shell; then
   block_write "$HOME/.zshrc" "$ZSH_BEGIN" "$ZSH_END" "export REXCRAFT_DIR=$(printf '%q' "$REPO_DIR")
 [ -f \"\$REXCRAFT_DIR/shell/rexcraft.zsh\" ] && source \"\$REXCRAFT_DIR/shell/rexcraft.zsh\""
+elif has "$OLD_COMPS" shell; then
+  block_remove "$HOME/.zshrc" "$ZSH_BEGIN" "$ZSH_END"
 fi
 
 echo "==> Checking Rex config"
@@ -236,8 +238,15 @@ fi
 
 if [ "$RELOAD" = 1 ]; then
   "$REX_BIN" config reload || echo "warn: rex config reload failed" >&2
-  if has "$COMPS" service; then "$SCRIPT_DIR/guardian-ctl.sh" install-service
-  elif has "$COMPS" guardian; then "$SCRIPT_DIR/guardian-ctl.sh" restart; fi
+  if has "$COMPS" service; then
+    "$SCRIPT_DIR/guardian-ctl.sh" install-service || echo "warn: guardian install-service failed" >&2
+  elif has "$COMPS" guardian; then
+    if has "$OLD_COMPS" service; then "$SCRIPT_DIR/guardian-ctl.sh" uninstall-service || true; fi
+    "$SCRIPT_DIR/guardian-ctl.sh" restart || echo "warn: guardian restart failed" >&2
+  else
+    if has "$OLD_COMPS" service; then "$SCRIPT_DIR/guardian-ctl.sh" uninstall-service || true; fi
+    if has "$OLD_COMPS" guardian; then "$SCRIPT_DIR/guardian-ctl.sh" stop || true; fi
+  fi
   if has "$COMPS" claude; then
     echo "Claude Code: run 'rex skill status' and, if anything is stale, 'rex skill setup'."
   fi

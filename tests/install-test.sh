@@ -291,7 +291,7 @@ grep -q "^kickstart -k gui/$(id -u)/com.rexcraft.guardian$" "$T/lc.log" 2>/dev/n
 H5="$T/home5"; mkdir -p "$H5"
 run env HOME="$H5" bash "$T/moved/scripts/install.sh" --yes --no-reload </dev/null > "$T/p10.log" 2>&1 || { bad "default components install"; cat "$T/p10.log"; }
 L10="$(sed -n 's/^-- components: //p' "$H5/.config/rexcraft/config.lua")"
-case ",$L10," in *,lua,shell,*,guardian,*) ;; *) bad "default components line ($L10)" ;; esac
+case ",$L10," in *,lua,shell,guardian,*|*,lua,shell,*,guardian,*) ;; *) bad "default components line ($L10)" ;; esac
 case ",$L10," in *,service,*) bad "service in default components ($L10)" ;; esac
 run env HOME="$H5" bash "$T/moved/scripts/install.sh" --yes --no-reload </dev/null > "$T/p10b.log" 2>&1 || { bad "default components re-run"; cat "$T/p10b.log"; }
 eq "$(sed -n 's/^-- components: //p' "$H5/.config/rexcraft/config.lua")" "$L10" "components change on re-run"

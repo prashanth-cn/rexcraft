@@ -5,9 +5,12 @@
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 src="${1:-}" close="${2:-30}" donef="${3:-}" format="${4:-}" ppid="${5:-}"
 fmt="$ROOT/bin/fmt/$format"
-[ -n "$format" ] && [ -f "$fmt.jq" ] && [ -f "$fmt-state.jq" ] || format=""
+[[ "$format" =~ ^[A-Za-z0-9_-]+$ ]] && [ -f "$fmt.jq" ] && [ -f "$fmt-state.jq" ] || format=""
 case "$close" in ''|*[!0-9]*) close=30 ;; esac
-long="${REXCRAFT_IDLE:-30}"; short=$((long < 5 ? long : 5))
+case "$ppid" in ''|*[!0-9]*|0|1) ppid="" ;; esac
+long="${REXCRAFT_IDLE:-30}"
+case "$long" in ''|*[!0-9]*) long=30 ;; esac
+short=$((long < 5 ? long : 5))
 
 osc() { { printf '\033]7501;state=%s:app=subagent\033\\' "$1" > /dev/tty; } 2>/dev/null; return 0; }
 mtime() { stat -f %m "$1" 2>/dev/null || stat -c %Y "$1" 2>/dev/null || echo 0; }
@@ -36,7 +39,7 @@ fi
 
 osc working
 if [ -n "$format" ]; then
-  tail -n +1 -F "$src" > >(jq --unbuffered -R -r -f "$fmt.jq") &
+  tail -n +1 -F "$src" > >(jq --unbuffered -R -r -f "$fmt.jq" 2>/dev/null) &
 else
   tail -n +1 -F "$src" &
 fi
@@ -44,8 +47,8 @@ tp=$!
 trap 'kill "$tp" 2>/dev/null' EXIT
 while [ ! -e "$donef" ]; do
   sleep 0.5
-  [ -n "$format" ] || continue
   [ -n "$ppid" ] && ! kill -0 "$ppid" 2>/dev/null && break
+  [ -n "$format" ] || continue
   idle && break
 done
 sleep 1

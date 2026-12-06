@@ -139,12 +139,23 @@ function M.parse_shell_paths(stdout)
 end
 
 -- Absolute paths the user's interactive shell finds, asked once for all names
+local POSIX_SHELLS = { zsh = true, bash = true, sh = true, ksh = true, dash = true }
 local function shell_paths(names)
-  local script = 'for c in "$@"; do p=$(command -v -- "$c" 2>/dev/null); case "$p" in /*) printf "REXCRAFT_PATH:%s=%s\\n" "$c" "$p" ;; esac; done'
-  local argv = { os.getenv("SHELL") or "/bin/zsh", "-ic", script, "sh" }
+  local sh = os.getenv("SHELL") or "/bin/zsh"
+  local base = M.basename(sh)
+  local argv
+  if base == "fish" then
+    local script = 'for c in $argv; set p (type -P -- $c 2>/dev/null); if string match -q "/*" -- $p; echo "REXCRAFT_PATH:$c=$p"; end; end'
+    argv = { sh, "-ic", script, "--" }
+  else
+    if not POSIX_SHELLS[base] then sh = "/bin/zsh" end
+    local script = 'for c in "$@"; do p=$(command -v -- "$c" 2>/dev/null); case "$p" in /*) printf "REXCRAFT_PATH:%s=%s\\n" "$c" "$p" ;; esac; done'
+    argv = { sh, "-ic", script, "sh" }
+  end
   for _, n in ipairs(names) do argv[#argv + 1] = n end
   local r = M.exec(argv, { timeout = 5 })
-  return M.parse_shell_paths(r and r.stdout)
+  if not (r and r.ok) then return nil end
+  return M.parse_shell_paths(r.stdout)
 end
 
 M.lookups = { path = path_has, shell = shell_paths }
@@ -163,8 +174,10 @@ function M.resolve_names(names, cache, lookups)
       if have[n] then cache[n] = n else miss[#miss + 1] = n end
     end
     if #miss > 0 then
-      local paths = lookups.shell(miss) or {}
-      for _, n in ipairs(miss) do cache[n] = paths[n] or false end
+      local paths = lookups.shell(miss)
+      if type(paths) == "table" then
+        for _, n in ipairs(miss) do cache[n] = paths[n] or false end
+      end
     end
   end
   local out = {}
@@ -179,7 +192,8 @@ end
 function M.viewer()
   local v = M.cfg and M.cfg.viewer
   if v then return v end
-  if M.which("leaf") then return { "leaf" } end
+  local leaf = M.resolve_cmds({ "leaf" }).leaf
+  if leaf then return { leaf } end
   return { "less", "-R" }
 end
 

@@ -25,12 +25,16 @@ if not check then
 end
 
 local f = io.open(root .. "/docs/keys.md", "r")
-if f then
+if not f then
+  errors[#errors + 1] = "docs/keys.md not found"
+else
   local doc = f:read("*a")
   f:close()
   local a, b = doc:find("<!-- keys:begin -->\n", 1, true)
   local c = doc:find("\n<!-- keys:end -->", 1, true)
-  if a and c and doc:sub(b + 1, c - 1) ~= table_text then
+  if not (a and c) then
+    errors[#errors + 1] = "docs/keys.md is missing keys:begin / keys:end markers"
+  elseif doc:sub(b + 1, c - 1) ~= table_text then
     errors[#errors + 1] = "docs/keys.md key table is out of date: run `rex do scripts/keytable.lua defaults=1`"
   end
 end

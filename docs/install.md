@@ -22,7 +22,7 @@ export PATH="$HOME/bin:$PATH"
 curl -fsSL https://raw.githubusercontent.com/prashanth-cn/rexcraft/main/install.sh | bash
 ```
 
-The installer asks one question per component. For a run without questions:
+The installer opens a component checklist (arrows, space, enter). For a run without questions:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/prashanth-cn/rexcraft/main/install.sh | bash -s -- --yes --components=lua,shell,agy,claude
@@ -48,4 +48,4 @@ Check the result with `scripts/doctor.sh`. It warns when an agent is not on the 
 
 - It edits only its own entries, with a backup: in `~/.codex/hooks.json` and in `~/.factory/settings.json`.
 - It creates `~/.copilot/hooks/rexcraft.json`, and links the skill, rules and extension files into each agent's own folders.
-- It never edits your AGENTS.md, copilot-instructions.md or `~/.claude/settings.json`. `scripts/uninstall.sh` removes all of it.
+- It never edits your AGENTS.md, copilot-instructions.md or `~/.claude/settings.json` hooks directly (the `claude` component runs `claude plugin install`). `scripts/uninstall.sh` removes all of it.

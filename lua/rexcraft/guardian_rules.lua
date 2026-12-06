@@ -1,7 +1,16 @@
 -- rexcraft/guardian_rules.lua — pure decisions for the guardian daemon (unit tested)
 local util = require("rexcraft.util")
+local history = require("rexcraft.history")
 
 local M = {}
+
+local ac_seq = 0
+
+local function unique_tmp(path)
+  ac_seq = ac_seq + 1
+  local tag = tostring({}):gsub("[^%w]", "")
+  return string.format("%s.tmp.%d.%d.%s", path, os.time(), ac_seq, tag)
+end
 
 M.EPHEMERAL = 49152
 
@@ -62,7 +71,7 @@ function M.resolve_auto_close(override, default_val, has_prompt)
       return (type(default_val) == "number" and default_val >= 0) and default_val or 30
     end
     local n = tonumber(override)
-    if n and n >= 0 and n == math.floor(n) then return n end
+    if n and n >= 0 and n < math.huge and n == math.floor(n) then return n end
     error("rexcraft: invalid auto_close '" .. tostring(override) .. "'", 0)
   end
   if not has_prompt then return nil end
@@ -101,27 +110,50 @@ function M.write_auto_close(path, map, encode)
   if not encode then return false end
   local encoded = encode({ blocks = map or {} }, { indent = true })
   if not encoded then return false end
-  local tmp = path .. ".tmp"
+  local tmp = unique_tmp(path)
   local f = io.open(tmp, "w")
   if not f then return false end
-  f:write(encoded .. "\n")
-  f:close()
-  return os.rename(tmp, path) == true
+  local ok_w = f:write(encoded .. "\n")
+  local ok_c = f:close()
+  if not ok_w or ok_c == false then
+    os.remove(tmp)
+    return false
+  end
+  if not os.rename(tmp, path) then
+    os.remove(tmp)
+    return false
+  end
+  return true
+end
+
+local function with_ac_lock(path, fn)
+  if rex and rex.exec then
+    return history.with_lock(history.lock_path(path), fn, { fail_soft = true, max_tries = 30 })
+  end
+  return fn()
 end
 
 function M.arm_auto_close(path, block_id, delay, now, decode, encode)
   if not block_id or type(delay) ~= "number" or delay < 0 then return false end
-  local map = M.read_auto_close(path, decode)
-  map[block_id] = { delay = delay, armed_at = now or os.time() }
-  return M.write_auto_close(path, map, encode)
+  path = path or M.auto_close_path()
+  local res = with_ac_lock(path, function()
+    local map = M.read_auto_close(path, decode)
+    map[block_id] = { delay = delay, armed_at = now or os.time() }
+    return M.write_auto_close(path, map, encode)
+  end)
+  return res == true
 end
 
 function M.disarm_auto_close(path, block_id, decode, encode)
   if not block_id then return false end
-  local map = M.read_auto_close(path, decode)
-  if map[block_id] == nil then return false end
-  map[block_id] = nil
-  return M.write_auto_close(path, map, encode)
+  path = path or M.auto_close_path()
+  local res = with_ac_lock(path, function()
+    local map = M.read_auto_close(path, decode)
+    if map[block_id] == nil then return false end
+    map[block_id] = nil
+    return M.write_auto_close(path, map, encode)
+  end)
+  return res == true
 end
 
 function M.prune_auto_close(map, live_blocks)

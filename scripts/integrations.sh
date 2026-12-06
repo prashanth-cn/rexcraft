@@ -38,7 +38,7 @@ hook_cmd() { printf "'%s/bin/rexcraft-hook' %s session-start" "$REPO_DIR" "$1"; 
 
 # copilot_hook_file: our own file in copilot's hooks folder; ours only when it names rexcraft-hook
 copilot_hook_file() { printf '%s/hooks/rexcraft.json' "$DIR"; }
-copilot_hook_ours() { [ -e "$(copilot_hook_file)" ] && grep -q 'rexcraft-hook' "$(copilot_hook_file)"; }
+copilot_hook_ours() { [ -e "$(copilot_hook_file)" ] && grep -q 'rexcraft-hook' "$(copilot_hook_file)" 2>/dev/null; }
 copilot_hook_write() {
   local f tmp
   f="$(copilot_hook_file)"
@@ -116,26 +116,27 @@ cmd_remove() {
         claude plugin marketplace remove rexcraft </dev/null >/dev/null 2>&1 || true
       fi ;;
     agy-plugin) unlink_ours "$AGY_PLUGIN_LINK" ;;
-    codex-hooks) json_hook_remove "$DIR/hooks.json" && echo "removed: rexcraft hook from $DIR/hooks.json" ;;
+    codex-hooks) if [ "$(json_hook_count "$DIR/hooks.json")" != 0 ]; then json_hook_remove "$DIR/hooks.json" && echo "removed: rexcraft hook from $DIR/hooks.json"; fi ;;
     copilot-hooks) if copilot_hook_ours; then rm -f "$(copilot_hook_file)" && echo "removed: $(copilot_hook_file)"; fi ;;
-    droid-hooks) json_hook_remove "$DIR/settings.json" && echo "removed: rexcraft hook from $DIR/settings.json" ;;
+    droid-hooks) if [ "$(json_hook_count "$DIR/settings.json")" != 0 ]; then json_hook_remove "$DIR/settings.json" && echo "removed: rexcraft hook from $DIR/settings.json"; fi ;;
   esac
 }
 
 cmd_sync() {
-  local a
+  local a rc=0
   # shellcheck disable=SC2046
   [ $# -gt 0 ] || set -- $(default_agents)
   for a in "$@"; do
     adapter "$a" || { echo "Error: unknown agent '$a'" >&2; return 2; }
     if panes_on "$a"; then
-      safe_link "$REPO_DIR/skill/rexcraft" "$SKILL"
-      [ -z "$RULES" ] || safe_link "$REPO_DIR/$RULES_SRC" "$RULES"
+      safe_link "$REPO_DIR/skill/rexcraft" "$SKILL" || rc=1
+      [ -z "$RULES" ] || safe_link "$REPO_DIR/$RULES_SRC" "$RULES" || rc=1
     else
       unlink_ours "$SKILL"
       [ -z "$RULES" ] || unlink_ours "$RULES"
     fi
   done
+  return "$rc"
 }
 
 link_state() { # <agent> <item> <link> <want>: print ok|off|missing

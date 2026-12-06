@@ -11,8 +11,8 @@ shift 2
 cwd="" pid="" again=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --cwd) cwd="${2:-}"; shift ;;
-    --pid) pid="${2:-}"; shift ;;
+    --cwd) [ $# -ge 2 ] || break; cwd="$2"; shift ;;
+    --pid) [ $# -ge 2 ] || break; pid="$2"; shift ;;
     --again) again=1 ;;
   esac
   shift
@@ -29,8 +29,8 @@ case "$agent" in
   *) exit 0 ;;
 esac
 case "$agent" in
-  opencode) printf '%s' "$id" | grep -Eq '^[A-Za-z0-9_-]{1,128}$' || exit 0 ;;
-  *) printf '%s' "$id" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' || exit 0 ;;
+  opencode) [[ "$id" =~ ^[A-Za-z0-9_-]{1,128}$ ]] || exit 0 ;;
+  *) [[ "$id" =~ ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$ ]] || exit 0 ;;
 esac
 
 [ -n "${REX_BLOCK:-}" ] || exit 0
@@ -45,7 +45,7 @@ recover_token() {
   while [ "$i" -lt 12 ] && [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null; do
     ps -Eww -o command= -p "$p" 2>/dev/null | tr ' ' '\n' | awk -v b="REX_BLOCK=$REX_BLOCK" '
       $0 == b { ok = 1 }
-      index($0, "OSC7577_TOKEN=") == 1 && t == "" { t = substr($0, 15) }
+      index($0, "OSC7577_TOKEN=") == 1 { t = substr($0, 15) }
       END { if (ok && t != "") print t }' | head -n 1 | { read -r found && printf '%s' "$found"; } && return 0
     p="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')"
     i=$((i + 1))

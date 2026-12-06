@@ -19,7 +19,7 @@ Every agent gets the rexcraft skill. On top of that:
 - OpenCode: skill only. Its plugins run in a shared background service, outside the pane.
 - pi: the skill, the rules (added to the prompt by the rexcraft extension), resume and the label. It has no subagents, so no watch panes. It opens pi panes for workers.
 - omp: the skill, the rules file, resume and the label from the extension, and subagent watch panes.
-- Copilot and Droid: the skill, dispatch, resume and the label work now. Rules in the prompt and subagent watch panes are in progress: testing is pending model access, once there are credits.
+- Copilot and Droid: the skill, dispatch, resume and the label work now. Droid's rules hook is wired (pending live model verification); Copilot rules and subagent watch panes for both are in progress, pending model access.
 - OpenCode and oh-my-pi also read Claude Code's skills folder, so they see the rexcraft skill while Claude's integration is on.
 
 ## Open another agent like you

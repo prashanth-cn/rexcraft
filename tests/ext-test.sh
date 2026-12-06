@@ -147,6 +147,11 @@ if (!omp) {
   assert.equal(go("base", { sessionManager: { getSessionId: () => "sess-4" } }), "base", "no context without REX_BLOCK");
   assert.equal(log(), "", "no REX_BLOCK runs no hook for context");
   process.env.REX_BLOCK = "blk";
+  // pi-mono string return API (event.systemPrompt)
+  reset();
+  const ret = handlers.before_agent_start({ systemPrompt: "mono-base" }, { sessionManager: { getSessionId: () => "sess-mono" } });
+  assert.deepEqual(ret, { systemPrompt: "mono-base\n\nRULES TEXT" }, "pi-mono systemPrompt return");
+  assert.equal(handlers.before_agent_start({ systemPrompt: "mono-base\n\nRULES TEXT" }, { sessionManager: { getSessionId: () => "sess-mono" } }), undefined, "pi-mono does not double-append");
   handlers.before_agent_start({}, ctx);
   handlers.before_agent_start({ systemPromptOptions: {} }, {});
 }

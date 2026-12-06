@@ -5,8 +5,8 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=../scripts/lib.sh
 . "$ROOT/scripts/lib.sh"
-REX="$(find_rex 2>/dev/null)" || { echo "settings-test: SKIP (rex not reachable)"; exit 0; }
-"$REX" do "$ROOT/scripts/cfg.lua" get=default_agent config=/nonexistent >/dev/null 2>&1 || { echo "settings-test: SKIP (rex not reachable)"; exit 0; }
+REX="$(find_rex 2>/dev/null)" || { echo "settings-test: SKIP (rex not reachable)"; exit 77; }
+"$REX" do "$ROOT/scripts/cfg.lua" get=default_agent config=/nonexistent >/dev/null 2>&1 || { echo "settings-test: SKIP (rex not reachable)"; exit 77; }
 
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT

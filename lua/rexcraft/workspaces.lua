@@ -152,23 +152,21 @@ local function collect_live_window_info(ctx)
     for _, w in ipairs(view.windows or {}) do
       local panes = {}
       for _, layer in ipairs(w.layers or {}) do
-        if layer.kind == "tiled" then
-          for _, blk in ipairs(layer.blocks or {}) do
-            if blk.block_id and blk.creator_name == util.TERMINAL then
-              local res = rex.block.call(util.TERMINAL, "program_resume_records", { session_id = sid, block_id = blk.block_id })
-              local chosen = history.pick_resume(res)
-              local cwd = chosen and chosen.cwd
-              if not cwd then
-                local pwd = rex.block.call(util.TERMINAL, "pwd", { session_id = sid, block_id = blk.block_id })
-                cwd = type(pwd) == "table" and util.file_url_to_path(pwd.pwd) or nil
-              end
-              panes[#panes + 1] = {
-                block_id = blk.block_id,
-                label = blk.label,
-                cwd = cwd,
-                command = chosen and chosen.command or nil,
-              }
+        for _, blk in ipairs(layer.blocks or {}) do
+          if blk.block_id and blk.creator_name == util.TERMINAL then
+            local res = rex.block.call(util.TERMINAL, "program_resume_records", { session_id = sid, block_id = blk.block_id })
+            local chosen = history.pick_resume(res)
+            local cwd = chosen and chosen.cwd
+            if not cwd then
+              local pwd = rex.block.call(util.TERMINAL, "pwd", { session_id = sid, block_id = blk.block_id })
+              cwd = type(pwd) == "table" and util.file_url_to_path(pwd.pwd) or nil
             end
+            panes[#panes + 1] = {
+              block_id = blk.block_id,
+              label = blk.label,
+              cwd = cwd,
+              command = chosen and chosen.command or nil,
+            }
           end
         end
       end
@@ -183,42 +181,47 @@ local function collect_live_window_info(ctx)
 end
 
 local function diff_live(before, after)
+  local new_wins, new_blocks = {}, {}
+  local primary_sid, primary_wid, primary_bid, primary_label
   for sid in pairs(after.sessions) do
-    if not before.sessions[sid] then return { session_id = sid } end
+    if not before.sessions[sid] then primary_sid = primary_sid or sid end
   end
   for wid, sid in pairs(after.windows) do
-    if not before.windows[wid] then return { session_id = sid, window_id = wid, label = after.win_labels[wid] } end
+    if not before.windows[wid] then
+      new_wins[wid] = true
+      if not primary_wid then
+        primary_sid = primary_sid or sid
+        primary_wid = wid
+        primary_label = after.win_labels[wid]
+      end
+    end
   end
   for bid, wid in pairs(after.blocks) do
-    if not before.blocks[bid] then return { session_id = after.windows[wid], window_id = wid, block_id = bid, label = after.win_labels[wid] } end
+    if not before.blocks[bid] then
+      new_blocks[bid] = true
+      if not primary_bid then
+        primary_bid = bid
+        if not primary_wid then
+          primary_wid = wid
+          primary_sid = primary_sid or after.windows[wid]
+          primary_label = after.win_labels[wid]
+        end
+      end
+    end
   end
-  return nil
+  if not primary_sid and not primary_wid and not primary_bid then return nil end
+  return {
+    session_id = primary_sid,
+    window_id = primary_wid,
+    block_id = primary_bid,
+    label = primary_label,
+    window_ids = new_wins,
+    block_ids = new_blocks,
+  }
 end
 
-local LOCK_ACQUIRE = [[
-lock="$1"
-mkdir -p -m 700 "$(dirname "$lock")" 2>/dev/null || true
-i=0
-while ! mkdir "$lock" 2>/dev/null; do
-  if [ -d "$lock" ]; then
-    mt="$(stat -f %m "$lock" 2>/dev/null || echo 0)"
-    now="$(date +%s)"
-    [ $((now - mt)) -ge 15 ] && rmdir "$lock" 2>/dev/null || true
-  fi
-  i=$((i + 1))
-  [ "$i" -ge 15 ] && exit 1
-  sleep 0.1
-done
-]]
-
-local function with_reopen_lock(fn)
-  local lock = history.lock_path()
-  local r = util.exec({ "sh", "-c", LOCK_ACQUIRE, "sh", lock }, { timeout = 5 })
-  local locked = r and r.ok
-  local ok, res = pcall(fn)
-  if locked then util.exec({ "rmdir", lock }, { timeout = 2 }) end
-  if not ok then error(res, 0) end
-  return res
+local function entry_key(e)
+  return tostring(e.kind or "") .. "|" .. tostring(e.window_id or e.block_id or "") .. "|" .. tostring(e.closed_at or 0)
 end
 
 local function focus_existing(ctx, sid, wid)
@@ -309,9 +312,11 @@ function M.setup()
         if err ~= nil then error("rexcraft: new_window failed: " .. tostring(err), 0) end
         return res
       elseif mode == "tab" or mode == "session" then
-        local a = agents.resolve_agent(args.agent)
+        local agent_key = args.agent
+        if agent_key == nil and not util.interactive(ctx) then agent_key = "self" end
+        local a = agents.resolve_agent(agent_key, ctx)
         local label = a.label .. " · " .. name
-        local layout = util.block{ label = label, cwd = dir, command = agents.build_cmd(a, nil) }
+        local layout = util.block{ label = label, cwd = dir, command = agents.build_cmd(a, nil, ctx.server ~= nil) }
         if mode == "session" then
           return create_session(ctx, util.slug(name), { { window_label = a.label, layout = layout } })
         end
@@ -527,6 +532,7 @@ function M.setup()
     keywords = "reopen undo restore closed tab window pane history recover",
     args = { index = "number?", label = "string?", list = "boolean?", force = "boolean?" },
     run = function(ctx, args)
+      if ctx.server then error("rexcraft: reopen_window needs a local session", 0) end
       args = args or {}
       if args.list == true then
         local st = history.read_state()
@@ -547,15 +553,15 @@ function M.setup()
       local explicit = args.index ~= nil or (args.label ~= nil and args.label ~= "")
       local force = args.force == true
 
-      local function restore_index(picked_idx)
-        return with_reopen_lock(function()
+      local function restore_entry(picked_key)
+        return history.with_lock(history.lock_path(), function()
           local st = history.read_state()
           local live = snapshot_live(ctx)
           local now = os.time()
 
-          if not explicit and not force and picked_idx == nil then
+          if not explicit and not force and picked_key == nil then
             local cooldown = util.interactive(ctx) and history.COOLDOWN_USER or history.COOLDOWN_AGENT
-            local recent = history.recent_reopen(st.last_reopen, live.windows, now, cooldown)
+            local recent = history.recent_reopen(st.last_reopen, live.windows, live.sessions, now, cooldown)
             if recent then
               focus_existing(ctx, recent.session_id, recent.window_id)
               return {
@@ -569,9 +575,7 @@ function M.setup()
 
             local undone = try_live_undo(ctx, live)
             if undone then
-              local lw = undone.window_id and { [undone.window_id] = true } or {}
-              local lb = undone.block_id and { [undone.block_id] = true } or {}
-              local pruned = history.prune_live(st.entries, lw, lb)
+              local pruned = history.prune_live(st.entries, undone.window_ids, undone.block_ids)
               st.entries = pruned
               st.last_reopen = {
                 at = os.time(),
@@ -596,25 +600,28 @@ function M.setup()
             error("rexcraft: no recently closed tab to reopen (start guardian to record closed tabs)", 0)
           end
 
-          local idx = picked_idx
-          if idx == nil then
-            if args.index ~= nil then
-              idx = math.floor(args.index)
-              if idx < 1 or idx > #entries then
-                error("rexcraft: closed tab index " .. tostring(args.index) .. " out of range (1.." .. #entries .. ")", 0)
-              end
-            elseif args.label ~= nil and args.label ~= "" then
-              idx = history.find_index(entries, args.label)
-              if not idx then
-                error("rexcraft: no closed tab matching '" .. tostring(args.label) .. "'", 0)
-              end
-            elseif util.interactive(ctx) and #entries > 1 then
-              return { need_pick = entries }
-            else
-              idx = 1
+          local idx
+          if picked_key ~= nil then
+            for i, e in ipairs(entries) do
+              if entry_key(e) == picked_key then idx = i; break end
             end
-          elseif idx < 1 or idx > #entries then
-            error("rexcraft: closed tab index " .. tostring(idx) .. " out of range (1.." .. #entries .. ")", 0)
+            if not idx then
+              error("rexcraft: selected closed tab is no longer in history", 0)
+            end
+          elseif args.index ~= nil then
+            idx = math.floor(args.index)
+            if not (idx >= 1 and idx <= #entries and idx == args.index) then
+              error("rexcraft: closed tab index " .. tostring(args.index) .. " out of range (1.." .. #entries .. ")", 0)
+            end
+          elseif args.label ~= nil and args.label ~= "" then
+            idx = history.find_index(entries, args.label)
+            if not idx then
+              error("rexcraft: no closed tab matching '" .. tostring(args.label) .. "'", 0)
+            end
+          elseif util.interactive(ctx) and #entries > 1 then
+            return { need_pick = entries }
+          else
+            idx = 1
           end
 
           local entry = entries[idx]
@@ -678,12 +685,12 @@ function M.setup()
         end)
       end
 
-      local result = restore_index(nil)
+      local result = restore_entry(nil)
       if type(result) == "table" and result.need_pick then
         local entries, items, now = result.need_pick, {}, os.time()
         for i, e in ipairs(entries) do
           items[i] = {
-            id = tostring(i),
+            id = entry_key(e),
             title = e.label or "tab",
             subtitle = history.format_subtitle(e),
             icon = "clock",
@@ -696,7 +703,7 @@ function M.setup()
           items = items,
         })
         if picked == nil then return end
-        return restore_index(tonumber(picked))
+        return restore_entry(picked)
       end
       return result
     end,

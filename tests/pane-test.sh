@@ -78,13 +78,18 @@ pane env REX_BLOCK=test "$ROOT/bin/rexcraft-pane" line claude zz "x"; pane "$ROO
 
 CFG="$(rt tab off 30)"
 reset
-pane env REX_BLOCK=test REX_SESSION=s1 "$ROOT/bin/rexcraft-pane" open claude t1 "one"; wait_log 1
-pane env REX_BLOCK=test REX_SESSION=s1 "$ROOT/bin/rexcraft-pane" open claude t2 "two"; wait_log 2
-pane env REX_BLOCK=test REX_SESSION=s1 "$ROOT/bin/rexcraft-pane" open claude t3 "three"; wait_log 3
-grep -q '^window new Subagents --focus=false --json -- ' "$T/rex.log" || bad "tab window"
+pane env REX_BLOCK=test REX_SESSION=s1 "$ROOT/bin/rexcraft-pane" open claude t1 "one"; wait_log 2
+pane env REX_BLOCK=test REX_SESSION=s1 "$ROOT/bin/rexcraft-pane" open claude t2 "two"; wait_log 4
+pane env REX_BLOCK=test REX_SESSION=s1 "$ROOT/bin/rexcraft-pane" open claude t3 "three"; wait_log 6
+grep -q '^window new -s test Subagents --focus=false --json -- ' "$T/rex.log" || bad "tab window"
 eq "$(grep -c '^window new' "$T/rex.log")" 1 "one Subagents window"
 grep -q '^split -b b1 --split=right --focus=false --label two --json ' "$T/rex.log" || bad "second pane right of first"
 grep -q '^split -b b2 --split=below --focus=false --label three --json ' "$T/rex.log" || bad "third pane below second"
+
+CFG="$(rt split off 30 | jq -c '.agents.claude.panes=false')"
+reset
+pane env REX_BLOCK=test "$ROOT/bin/rexcraft-pane" open claude pf1 "x"; sleep 0.5
+eq "$(wc -l < "$T/rex.log" | tr -d ' ')" 0 "panes=false opens nothing"
 
 CFG="$(rt float off 30 | jq -c ".watch_bounds=[0.1,0.2,0.3,0.4]")"
 reset

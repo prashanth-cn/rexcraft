@@ -120,11 +120,27 @@ cmd_logs() {
 
 cmd_install_service() {
   is_macos || { echo "install-service is macOS only" >&2; return 1; }
-  local rex_bin
+  local rex_bin i=0 env_block=""
   rex_bin="$(find_rex)"
-  if launchd_loaded; then launchctl bootout "gui/$(id -u)" "$PLIST_PATH" 2>/dev/null || true; fi
+  if launchd_loaded; then
+    launchctl bootout "gui/$(id -u)" "$PLIST_PATH" 2>/dev/null || true
+    while launchd_loaded && [ "$i" -lt 25 ]; do sleep 0.2; i=$((i + 1)); done
+  fi
   cmd_stop
   mkdir -p "$HOME/Library/LaunchAgents"
+  if [ -n "${XDG_CONFIG_HOME:-}" ] || [ -n "${XDG_CACHE_HOME:-}" ] || [ -n "${REXCRAFT_CONFIG:-}" ]; then
+    env_block="  <key>EnvironmentVariables</key>
+  <dict>"
+    [ -n "${XDG_CONFIG_HOME:-}" ] && env_block="$env_block
+    <key>XDG_CONFIG_HOME</key><string>$(printf '%s' "$XDG_CONFIG_HOME" | xml_escape)</string>"
+    [ -n "${XDG_CACHE_HOME:-}" ] && env_block="$env_block
+    <key>XDG_CACHE_HOME</key><string>$(printf '%s' "$XDG_CACHE_HOME" | xml_escape)</string>"
+    [ -n "${REXCRAFT_CONFIG:-}" ] && env_block="$env_block
+    <key>REXCRAFT_CONFIG</key><string>$(printf '%s' "$REXCRAFT_CONFIG" | xml_escape)</string>"
+    env_block="$env_block
+  </dict>
+"
+  fi
   cat > "$PLIST_PATH" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -139,10 +155,13 @@ cmd_install_service() {
     <string>$(printf '%s' "$DAEMON_SCRIPT" | xml_escape)</string>
     <string>--all</string>
   </array>
-  <key>RunAtLoad</key>
+${env_block}  <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
-  <true/>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
   <key>Umask</key>
   <integer>63</integer>
   <key>StandardOutPath</key>

@@ -56,18 +56,23 @@ parse_value() { # key raw: print the JSON value, or nothing
 
 # write_map <json map> <changed key>: store the map in the block, validate, apply
 write_map() {
-  local map="$1" key="$2" body entries prev="$CFG.rexcraft-prev" msg="" rc=0 conf
-  [ -f "$CFG" ] || cfg_template "$CFG"
-  cp -p "$CFG" "$prev"
+  local map="$1" key="$2" body entries real prev existed=1 msg="" rc=0 conf
+  real="$(readlink -f "$CFG" 2>/dev/null || printf '%s' "$CFG")"
+  if [ ! -f "$real" ]; then
+    existed=0
+    cfg_template "$real"
+  fi
+  prev="$(mktemp "$real.prev.XXXXXX")" || die "could not create temp backup"
+  cp -p "$real" "$prev"
   if [ "$map" = "{}" ]; then
-    block_remove "$CFG" "$B_BEGIN" "$B_END" || rc=1
+    msg="$(block_remove "$real" "$B_BEGIN" "$B_END" 2>&1)" || rc=1
   else
     entries="$(printf '%s' "$map" | jq -r 'to_entries | sort_by(.key)[] | "  [\(.key | tojson)] = \(.value | tojson),"')"
     body="-- Written by \`rexcraft settings\`; these lines win over the rest of this file.
 cfg.settings = {
 $entries
 }"
-    msg="$(block_write_before "$CFG" "$B_BEGIN" "$B_END" "$body" "return cfg" 2>&1)" || rc=1
+    msg="$(block_write_before "$real" "$B_BEGIN" "$B_END" "$body" "return cfg" 2>&1)" || rc=1
   fi
   if [ "$rc" = 0 ]; then
     msg="$("$REX" do "$ROOT/scripts/cfg.lua" get=default_agent config="$CFG" 2>&1 >/dev/null)" || rc=1
@@ -77,7 +82,7 @@ $entries
     msg="$("$REX" config check "$conf" 2>&1 >/dev/null)" || rc=1
   fi
   if [ "$rc" != 0 ]; then
-    mv -f "$prev" "$CFG"
+    if [ "$existed" = 1 ]; then mv -f "$prev" "$real"; else rm -f "$prev" "$real"; fi
     die "not saved: $(printf '%s\n' "$msg" | sed -n 1p)"
   fi
   rm -f "$prev"
@@ -93,8 +98,14 @@ apply() { # key, or --all
       [ -f "$ROOT/scripts/integrations.sh" ] && bash "$ROOT/scripts/integrations.sh" sync ;;
   esac
   case "$1" in
-    guardian.*|dispatch.*|--all)
+    guardian.*|--all)
       if bash "$ROOT/scripts/guardian-ctl.sh" status >/dev/null 2>&1; then bash "$ROOT/scripts/guardian-ctl.sh" restart >/dev/null 2>&1; fi ;;
+  esac
+  case "$1" in
+    dispatch.auto_close)
+      if ! bash "$ROOT/scripts/guardian-ctl.sh" status >/dev/null 2>&1; then
+        echo "note: start guardian (scripts/guardian-ctl.sh start) for dispatch.auto_close to take effect"
+      fi ;;
   esac
   case "$1" in shell.*|--all) echo "applies to new shells" ;; esac
   return 0
@@ -103,9 +114,9 @@ apply() { # key, or --all
 # new_map <key> <json value|"">: the settings map without unknown keys, with the key set or removed
 new_map() {
   local k
-  for k in $(printf '%s' "$SCHEMA" | jq -r "$JQ_DEF"' [.rows[].key] as $known | smap | keys[] | select(IN($known[]) | not)'); do
-    echo "rexcraft: dropped unknown setting $k" >&2
-  done
+  while IFS= read -r k; do
+    [ -n "$k" ] && echo "rexcraft: dropped unknown setting $k" >&2
+  done < <(printf '%s' "$SCHEMA" | jq -r "$JQ_DEF"' [.rows[].key] as $known | smap | keys[] | select(IN($known[]) | not)')
   printf '%s' "$SCHEMA" | jq -c --arg k "$1" --arg v "$2" "$JQ_DEF"'
     [.rows[].key] as $known
     | (smap | with_entries(select(.key | IN($known[])))) as $m

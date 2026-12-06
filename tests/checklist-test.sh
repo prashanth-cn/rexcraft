@@ -3,7 +3,7 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-command -v script >/dev/null 2>&1 || { echo "checklist-test: SKIP (script not on PATH)"; exit 0; }
+command -v script >/dev/null 2>&1 || { echo "checklist-test: SKIP (script not on PATH)"; exit 77; }
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 FAILED=0

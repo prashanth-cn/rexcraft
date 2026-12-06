@@ -55,6 +55,7 @@ lua_str() {
   local s="$1"
   s="${s//\\/\\\\}"
   s="${s//\"/\\\"}"
+  s="${s//$'\r'/\\r}"
   s="${s//$'\n'/\\n}"
   printf '"%s"' "$s"
 }
@@ -75,6 +76,15 @@ _block_has() { # file begin end
   [ -f "$1" ] && awk -v b="$2" '$0==b {f=1} END {exit !f}' "$1"
 }
 
+# _block_paired <file> <begin> <end>: true when every begin marker has a matching end marker after it
+_block_paired() {
+  [ -f "$1" ] || return 0
+  awk -v b="$2" -v e="$3" '
+    $0==b { if (in_b) exit 1; in_b=1; next }
+    $0==e { if (in_b) in_b=0; next }
+    END { exit (in_b ? 1 : 0) }' "$1"
+}
+
 # block_read <file> <begin> <end>: the lines between the markers
 block_read() {
   [ -f "$1" ] || return 0
@@ -86,10 +96,12 @@ block_read() {
 _rewrite() {
   local file="$1" tmp real; shift
   real="$(readlink -f "$file" 2>/dev/null || printf '%s' "$file")"
+  mkdir -p "$(dirname "$real")" || return 1
   tmp="$(mktemp "$real.XXXXXX")" || return 1
   if [ -e "$real" ]; then
     [ -e "$real.rexcraft.bak" ] || cp -p "$real" "$real.rexcraft.bak"
     cp -p "$real" "$tmp"
+    chmod u+w "$tmp" 2>/dev/null || true
     awk "$@" "$real" > "$tmp" || { rm -f "$tmp"; return 1; }
   else
     awk "$@" /dev/null > "$tmp" || { rm -f "$tmp"; return 1; }
@@ -100,8 +112,8 @@ _rewrite() {
 # block_write <file> <begin> <end> <content>: write begin, content, end; replace in place or append
 block_write() {
   local file="$1" b="$2" e="$3" content="$4"
-  if [ -f "$file" ] && grep -qxF -- "$b" "$file" && ! grep -qxF -- "$e" "$file"; then
-    echo "Error: $file has '$b' without '$e'; fix it by hand" >&2
+  if [ -f "$file" ] && ! _block_paired "$file" "$b" "$e"; then
+    echo "Error: $file has '$b' without a matching '$e' after it; fix it by hand" >&2
     return 1
   fi
   if _block_has "$file" "$b" "$e"; then
@@ -134,6 +146,10 @@ block_write_before() {
 # block_remove <file> <begin> <end>: drop the block and one empty line right before it
 block_remove() {
   _block_has "$1" "$2" "$3" || return 0
+  if ! _block_paired "$1" "$2" "$3"; then
+    echo "Error: $1 has '$2' without a matching '$3' after it; fix it by hand" >&2
+    return 1
+  fi
   _rewrite "$1" -v b="$2" -v e="$3" '
     skip { if ($0==e) skip=0; next }
     $0==b { skip=1; held=0; next }
@@ -155,12 +171,13 @@ _json_rewrite() {
   tmp="$(mktemp "$real.XXXXXX")" || return 1
   if [ -e "$real" ]; then
     cp -p "$real" "$tmp"
+    chmod u+w "$tmp" 2>/dev/null || true
     jq "$@" "$real" > "$tmp.new" || { rm -f "$tmp" "$tmp.new"; return 1; }
     [ -e "$real.rexcraft.bak" ] || cp -p "$real" "$real.rexcraft.bak"
   else
     printf '{}\n' | jq "$@" > "$tmp.new" || { rm -f "$tmp" "$tmp.new"; return 1; }
   fi
-  cat "$tmp.new" > "$tmp"
+  cat "$tmp.new" > "$tmp" || { rm -f "$tmp" "$tmp.new"; return 1; }
   rm -f "$tmp.new"
   mv -f "$tmp" "$real"
 }
@@ -189,7 +206,7 @@ json_hook_remove() {
       | if .hooks == {} then del(.hooks) else . end
     else . end' || return 1
   real="$(readlink -f "$1" 2>/dev/null || printf '%s' "$1")"
-  [ "$(jq -c . "$real" 2>/dev/null)" = '{}' ] && rm -f "$real"
+  [ ! -L "$1" ] && [ "$(jq -c . "$real" 2>/dev/null)" = '{}' ] && rm -f "$real"
   return 0
 }
 
@@ -247,6 +264,8 @@ checklist() {
   [ "$n" -gt 0 ] || return 0
   read -rsn1 -t 0.05 <<<x 2>/dev/null && esc_t=0.05
   saved="$(stty -g < /dev/tty 2>/dev/null)"
+  _cl_restore() { printf '\033[?25h' > /dev/tty 2>/dev/null; [ -z "$saved" ] || stty "$saved" < /dev/tty 2>/dev/null; }
+  trap '_cl_restore; trap - INT TERM EXIT' INT TERM EXIT
   stty -echo < /dev/tty 2>/dev/null
   printf '\033[?25l' > /dev/tty
   while :; do
@@ -273,20 +292,25 @@ checklist() {
         for ((i = 0; i < n; i++)); do [ "${sel[i]}" = 1 ] || all=0; done
         for ((i = 0; i < n; i++)); do sel[i]=$((1 - all)); done ;;
       "") break ;;
-      q) printf '\033[?25h' > /dev/tty; [ -z "$saved" ] || stty "$saved" < /dev/tty 2>/dev/null
+      q) _cl_restore; trap - INT TERM EXIT
          echo "Aborted; nothing changed." >&2; return 1 ;;
     esac
   done
-  printf '\033[?25h' > /dev/tty
-  [ -z "$saved" ] || stty "$saved" < /dev/tty 2>/dev/null
+  _cl_restore
+  trap - INT TERM EXIT
   for ((i = 0; i < n; i++)); do [ "${sel[i]}" = 1 ] && out="$out${out:+ }${keys[i]}"; done
   printf '%s' "$out"
 }
 
 # shell_path <l|i> <name>: absolute path the user's login (l) or interactive (i) shell finds for name; empty when none
 shell_path() {
-  local sh="${SHELL:-/bin/zsh}" out
+  local sh="${SHELL:-/bin/zsh}" base out
   [ -x "$sh" ] || return 0
-  out="$(env -i HOME="$HOME" PATH=/usr/bin:/bin perl -e 'alarm 5; exec @ARGV' "$sh" "-${1}c" 'command -v -- "$1"' sh "$2" 2>/dev/null </dev/null | grep '^/' | tail -n 1)"
+  base="$(basename -- "$sh")"
+  if [ "$base" = fish ]; then
+    out="$(env -i HOME="$HOME" PATH=/usr/bin:/bin perl -e 'alarm 5; exec @ARGV' "$sh" "-${1}c" 'type -P -- $argv[1]' -- "$2" 2>/dev/null </dev/null | grep '^/' | tail -n 1 || true)"
+  else
+    out="$(env -i HOME="$HOME" PATH=/usr/bin:/bin perl -e 'alarm 5; exec @ARGV' "$sh" "-${1}c" 'command -v -- "$1"' sh "$2" 2>/dev/null </dev/null | grep '^/' | tail -n 1 || true)"
+  fi
   case "$out" in /*) printf '%s' "$out" ;; esac
 }

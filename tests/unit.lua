@@ -434,6 +434,7 @@ eq(rules.resolve_auto_close("on", "off", false), 30, "auto_close explicit on def
 eq(rules.resolve_auto_close("on", 10, false), 10, "auto_close explicit on inherits config delay")
 eq(rules.resolve_auto_close("0", "off", false), 0, "auto_close explicit 0s allowed")
 eq(pcall(rules.resolve_auto_close, "later", "off", true), false, "auto_close invalid value raises")
+eq(pcall(rules.resolve_auto_close, "inf", "off", true), false, "auto_close inf raises")
 eq(rules.auto_close_action("working", false), "working", "auto_close working marks seen")
 eq(rules.auto_close_action("done", false), "noop", "auto_close ignores done before working")
 eq(rules.auto_close_action("done", true), "schedule", "auto_close schedules on done after working")
@@ -454,7 +455,14 @@ local history = require("rexcraft.history")
 eq(find(base_list, "reopen_window", "alt+cmd+l>r") ~= nil, true, "reopen_window default key")
 eq(history.is_ephemeral_label("rexcraft settings"), true, "ephemeral settings label")
 eq(history.is_ephemeral_label("agy subagent abc123"), true, "ephemeral subagent label")
+eq(history.is_ephemeral_label("Subagents"), true, "ephemeral Subagents tab")
+eq(history.is_ephemeral_label("Explore: list", "rexcraft-tail"), true, "ephemeral rexcraft-tail proc")
 eq(history.is_ephemeral_label("agy · demo"), false, "real agent label kept")
+eq(history.is_session_cmd({ "agy", "--conversation", "111" }), true, "agy --conversation is session cmd")
+eq(history.is_session_cmd({ "claude", "--resume", "abc" }), true, "claude --resume is session cmd")
+eq(history.is_session_cmd({ "codex", "resume", "abc" }), true, "codex resume is session cmd")
+eq(history.is_session_cmd({ "npm", "run", "dev" }), false, "npm run dev is not session cmd")
+eq(history.is_session_cmd({ "lazygit" }), false, "lazygit is not session cmd")
 
 local picked_res = history.pick_resume({
   records = {
@@ -578,5 +586,48 @@ eq(#loaded_st.entries, 2, "history read_state roundtrip count")
 eq(loaded_st.entries[2].window_id, "window:1", "history read_state roundtrip entry")
 eq(loaded_st.last_reopen.window_id, "window:live", "history read_state preserves last_reopen")
 os.remove(hpath)
+
+-- session-only recent_reopen and non-session multi-pane duplicate check
+local lr_sess = { at = 2000, session_id = "session:1", label = "demo" }
+eq(history.recent_reopen(lr_sess, {}, { ["session:1"] = true }, 2005, 10) ~= nil, true, "recent_reopen hits when session is live")
+eq(history.recent_reopen(lr_sess, {}, {}, 2005, 10) == nil, true, "recent_reopen clears when session is gone")
+local multi_snap = {
+  label = "dev",
+  panes = {
+    { cwd = "/work/app", command = { "lazygit" } },
+    { cwd = "/work/app", command = { "claude", "--resume", "s99" } },
+  },
+}
+local live_lone_lg = {
+  { session_id = "session:1", window_id = "window:lg", label = "git", panes = { { block_id = "block:lg", cwd = "/work/app", command = { "lazygit" } } } },
+}
+eq(history.find_live_duplicate(multi_snap, live_lone_lg, "session:1"), nil, "lone live lazygit does not block multi-pane restore")
+
+-- config.load opts.settings, removed swarms, and resize palette-only override
+local cfg_with_settings = config.load({ settings = { ["dispatch.auto_close"] = 10 } })
+eq(cfg_with_settings.dispatch.auto_close, 10, "config.load applies opts.settings")
+local dropped_swarm_list = config.resolve_bindings(config.merge(config.defaults, {
+  swarms = { grid = false },
+  keys = { override = { resize = { key = false } } },
+}))
+eq(find(dropped_swarm_list, "swarm_grid"), nil, "swarms.<k> = false drops binding")
+local resize_item = find(dropped_swarm_list, "resize")
+eq(resize_item ~= nil and resize_item.key == false, true, "keys.override.resize = { key = false } keeps palette item without key")
+
+-- util.resolve_names does not cache transient shell lookup failure
+local calls, tmp_cache = 0, {}
+local fake_lookups = {
+  path = function() return {} end,
+  shell = function()
+    calls = calls + 1
+    if calls == 1 then return nil end
+    return { transient_test_tool_xyz = "/bin/transient_test_tool_xyz" }
+  end,
+}
+local r1 = util.resolve_names({ "transient_test_tool_xyz" }, tmp_cache, fake_lookups)
+eq(r1.transient_test_tool_xyz, nil, "resolve_names returns nil on shell failure")
+eq(tmp_cache.transient_test_tool_xyz, nil, "resolve_names does not cache false on shell failure")
+local r2 = util.resolve_names({ "transient_test_tool_xyz" }, tmp_cache, fake_lookups)
+eq(r2.transient_test_tool_xyz, "/bin/transient_test_tool_xyz", "resolve_names retries after transient shell failure")
 
 print("unit: " .. n .. " passed")

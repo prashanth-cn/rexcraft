@@ -22,7 +22,7 @@ fi
 
 # rstatus <working|blocked|done|error|idle|clear> [message] [kind]
 rstatus() {
-  [[ -n "${REX_BLOCK:-}" && -w /dev/tty ]] || return 0
+  [[ -n "${REX_BLOCK:-}" ]] && { : > /dev/tty; } 2>/dev/null || return 0
   local state="${1:-clear}" msg="${2:-}" kind="${3:-}"
   case "$state" in
     working|blocked|done|error|idle|clear) ;;
@@ -50,10 +50,11 @@ rwrap() {
     echo "Usage: rwrap \"Label\" <command> [args...]" >&2
     return 2
   fi
-  setopt local_traps
+  setopt local_options local_traps
   local label="$1" ec
   shift
-  trap 'rstatus clear' INT TERM
+  trap 'rstatus clear; return 130' INT
+  trap 'rstatus clear; return 143' TERM
   rstatus working "$label"
   "$@"
   ec=$?

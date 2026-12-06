@@ -27,9 +27,64 @@ local function copy_array(t)
   return out
 end
 
-function M.is_ephemeral_label(label)
+local write_seq = 0
+
+local function unique_tmp(path)
+  write_seq = write_seq + 1
+  local tag = tostring({}):gsub("[^%w]", "")
+  return string.format("%s.tmp.%d.%d.%s", path, os.time(), write_seq, tag)
+end
+
+local LOCK_ACQUIRE = [[
+lock="$1" owner="$2" max="${3:-60}"
+mkdir -p -m 700 "$(dirname "$lock")" 2>/dev/null || true
+i=0
+while ! mkdir "$lock" 2>/dev/null; do
+  if [ -d "$lock" ]; then
+    now="$(date +%s)"
+    mt="$(stat -f %m "$lock" 2>/dev/null || stat -c %Y "$lock" 2>/dev/null || echo "$now")"
+    case "$mt" in ''|*[!0-9]*) mt="$now" ;; esac
+    if [ $((now - mt)) -ge 15 ]; then
+      rm -rf "$lock" 2>/dev/null || true
+      continue
+    fi
+  fi
+  i=$((i + 1))
+  [ "$i" -ge "$max" ] && exit 1
+  sleep 0.1
+done
+printf '%s' "$owner" > "$lock/owner" 2>/dev/null || true
+]]
+
+local LOCK_RELEASE = [[
+lock="$1" owner="$2"
+if [ -d "$lock" ] && [ "$(cat "$lock/owner" 2>/dev/null || true)" = "$owner" ]; then
+  rm -rf "$lock" 2>/dev/null || true
+fi
+]]
+
+-- Run fn while holding an owner-verified atomic directory lock; fails closed on timeout
+function M.with_lock(lock_path, fn, opts)
+  opts = opts or {}
+  local lock = lock_path or M.lock_path()
+  write_seq = write_seq + 1
+  local owner = string.format("%d-%d-%s", os.time(), write_seq, tostring({}):gsub("[^%w]", ""))
+  local max_tries = tostring(opts.max_tries or 60)
+  local r = util.exec({ "sh", "-c", LOCK_ACQUIRE, "sh", lock, owner, max_tries }, { timeout = (opts.timeout or 10) })
+  if not (r and r.ok) then
+    if opts.fail_soft then return nil, "locked" end
+    error("rexcraft: timed out waiting for lock " .. lock, 0)
+  end
+  local ok, res = pcall(fn)
+  util.exec({ "sh", "-c", LOCK_RELEASE, "sh", lock, owner }, { timeout = 2 })
+  if not ok then error(res, 0) end
+  return res
+end
+
+function M.is_ephemeral_label(label, proc)
+  if proc == "rexcraft-tail" then return true end
   local l = tostring(label or ""):lower()
-  if l == "rexcraft settings" or l == "rexcraft docs" then return true end
+  if l == "rexcraft settings" or l == "rexcraft docs" or l == "subagents" then return true end
   if l:match("^agy subagent ") or l:match("^codex subagent ") or l:match("^omp subagent ") then return true end
   return false
 end
@@ -55,7 +110,7 @@ local function make_block_entry(meta, st)
   st = type(st) == "table" and st or {}
   if meta.creator_name ~= nil and meta.creator_name ~= util.TERMINAL then return nil end
   local label = (type(meta.label) == "string" and meta.label ~= "") and meta.label or st.managed_label
-  if M.is_ephemeral_label(label) then return nil end
+  if M.is_ephemeral_label(label, st.proc) then return nil end
   local resume = type(st.resume) == "table" and st.resume or nil
   local cwd = (resume and resume.cwd) or st.dir
   local cmd = resume and copy_array(resume.command) or nil
@@ -188,14 +243,33 @@ function M.prune_live(entries, live_windows, live_blocks)
   return out, changed, restored
 end
 
-function M.recent_reopen(last_reopen, live_windows, now, cooldown_secs)
+function M.recent_reopen(last_reopen, live_windows, live_sessions, now, cooldown_secs)
+  if type(live_sessions) == "number" then
+    cooldown_secs, now, live_sessions = now, live_sessions, nil
+  end
   if type(last_reopen) ~= "table" or type(last_reopen.at) ~= "number" then return nil end
   local dt = (now or os.time()) - last_reopen.at
   if dt < 0 or dt > (cooldown_secs or M.COOLDOWN_AGENT) then return nil end
-  if last_reopen.window_id and live_windows and not live_windows[last_reopen.window_id] then
+  if last_reopen.window_id then
+    if live_windows and not live_windows[last_reopen.window_id] then return nil end
+  elseif last_reopen.session_id and live_sessions and not live_sessions[last_reopen.session_id] then
     return nil
   end
   return last_reopen
+end
+
+-- True when a trusted resume command carries a unique session/conversation identifier
+function M.is_session_cmd(cmd)
+  if type(cmd) ~= "table" or #cmd < 2 then return false end
+  for i = 2, #cmd do
+    local a = tostring(cmd[i])
+    if a == "--conversation" or a == "--resume" or a == "--session" or a == "-r" or a == "-S"
+      or a:match("^%-%-conversation=") or a:match("^%-%-resume=") or a:match("^%-%-session=")
+      or (i == 2 and a == "resume" and #cmd >= 3) then
+      return true
+    end
+  end
+  return false
 end
 
 function M.cmd_key(cmd, cwd)
@@ -203,11 +277,9 @@ function M.cmd_key(cmd, cwd)
   local parts = { util.basename(tostring(cmd[1])) }
   for i = 2, #cmd do parts[i] = tostring(cmd[i]) end
   local key = table.concat(parts, "\0")
-  if #cmd == 1 then
-    if not cwd or cwd == "" then return nil end
-    return key .. "\0@" .. cwd
-  end
-  return key
+  if M.is_session_cmd(cmd) then return key end
+  if not cwd or cwd == "" then return nil end
+  return key .. "\0@" .. cwd
 end
 
 local function collect_layout_blocks(node, out)
@@ -235,10 +307,13 @@ end
 function M.find_live_duplicate(entry, live_windows_info, target_sid)
   if type(entry) ~= "table" or type(live_windows_info) ~= "table" then return nil end
   local entry_blocks = collect_layout_blocks(entry.layout)
+  local multi_pane = entry.kind == "window" and #entry_blocks > 1
   local want_cmds = {}
   for _, b in ipairs(entry_blocks) do
-    local k = M.cmd_key(b.command, b.cwd)
-    if k then want_cmds[k] = true end
+    if not multi_pane or M.is_session_cmd(b.command) then
+      local k = M.cmd_key(b.command, b.cwd)
+      if k then want_cmds[k] = true end
+    end
   end
 
   for _, w in ipairs(live_windows_info) do
@@ -390,12 +465,20 @@ function M.write_state(path, state, encode)
   if type(state.last_reopen) == "table" then payload.last_reopen = state.last_reopen end
   local encoded = encode(payload, { indent = true })
   if not encoded then return false end
-  local tmp = path .. ".tmp"
+  local tmp = unique_tmp(path)
   local f = io.open(tmp, "w")
   if not f then return false end
-  f:write(encoded .. "\n")
-  f:close()
-  return os.rename(tmp, path) == true
+  local ok_w = f:write(encoded .. "\n")
+  local ok_c = f:close()
+  if not ok_w or ok_c == false then
+    os.remove(tmp)
+    return false
+  end
+  if not os.rename(tmp, path) then
+    os.remove(tmp)
+    return false
+  end
+  return true
 end
 
 function M.read(path, decode)

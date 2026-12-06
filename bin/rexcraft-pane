@@ -7,6 +7,8 @@
 #   line <agent> <id> <text>     append one line
 #   done <agent> <id> [text]     append the result and let the pane close
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=../scripts/lib.sh
+. "$ROOT/scripts/lib.sh"
 STATE="${TMPDIR:-/tmp}/rexcraft-panes-$(id -u)"
 STATE="${STATE//\/\///}"
 
@@ -25,52 +27,66 @@ clean() { # text max: control characters out, cut to max chars
 float_pane() { # label command...: a floating layer, unfocused; false when Rex refuses it
   local label="$1" info sid wid bounds
   shift
-  info="$(rex block inspect "$REX_BLOCK" --json 2>/dev/null)" || return 1
+  info="$("$REX" block inspect "$REX_BLOCK" --json 2>/dev/null)" || return 1
   sid="$(printf '%s' "$info" | jq -r '.session_id // empty' 2>/dev/null)"
   wid="$(printf '%s' "$info" | jq -r '.block.window_id // empty' 2>/dev/null)"
   [ -n "$sid" ] && [ -n "$wid" ] || return 1
   bounds="$("$ROOT/bin/rexcraft-cfg" watch_bounds)"
-  rex api call -s "$REX_BLOCK" session.new_layer "$(jq -cn --arg s "$sid" --arg w "$wid" --arg l "$label" --argjson b "${bounds:-null}" \
+  "$REX" api call -s "$REX_BLOCK" session.new_layer "$(jq -cn --arg s "$sid" --arg w "$wid" --arg l "$label" --argjson b "${bounds:-null}" \
     '$ARGS.positional as $c | {session_id:$s, window_id:$w, bounds:$b, focus:false, layout:{block:{flavor:"com.superlogical.terminal.shell", label:$l, options:{command:$c}}}}' --args "$@")" >/dev/null 2>&1
 }
 
 spawn_pane() { # watch close label [transcript pid format]
-  local watch="$1" close="$2" label="$3" cache="$STATE/tab-${REX_SESSION:-default}" out blk n dir lock i=0
+  local watch="$1" close="$2" label="$3" sid cache out blk n dir lock i=0 locked=0 now mt
   local run=("$ROOT/bin/rexcraft-tail" "$log" "$close" "$donef")
   [ -n "${4:-}" ] && run=("$ROOT/bin/rexcraft-tail" "$4" "$close" "$donef" "${6:-agy}" "${5:-}")
   if [ "$watch" = float ] && float_pane "$label" "${run[@]}"; then return 0; fi
   if [ "$watch" != tab ]; then
-    rex split -b "$REX_BLOCK" --split=right --ratio 35 --focus=false --label "$label" -- "${run[@]}" >/dev/null 2>&1
+    "$REX" split -b "$REX_BLOCK" --split=right --ratio 35 --focus=false --label "$label" -- "${run[@]}" >/dev/null 2>&1
     return 0
   fi
-  lock="$STATE/tab.lock"
+  sid="$("$REX" block inspect "$REX_BLOCK" --json 2>/dev/null | jq -r '.session_id // empty' 2>/dev/null)"
+  sid="${sid:-${REX_SESSION:-$REX_BLOCK}}"
+  sid="${sid//[^A-Za-z0-9._-]/_}"
+  cache="$STATE/tab-$sid"
+  lock="$STATE/tab-$sid.lock"
+  trap '[ "$locked" = 1 ] && rmdir "$lock" 2>/dev/null' EXIT
   while ! mkdir "$lock" 2>/dev/null; do
-    i=$((i + 1)); [ "$i" -gt 50 ] && break; sleep 0.1
+    if [ -d "$lock" ]; then
+      now="$(date +%s)"
+      mt="$(stat -f %m "$lock" 2>/dev/null || stat -c %Y "$lock" 2>/dev/null || echo "$now")"
+      case "$mt" in ''|*[!0-9]*) mt="$now" ;; esac
+      [ $((now - mt)) -ge 30 ] && rmdir "$lock" 2>/dev/null && continue
+    fi
+    i=$((i + 1)); [ "$i" -gt 50 ] && return 0; sleep 0.1
   done
+  locked=1
   blk="$(sed -n 1p "$cache" 2>/dev/null)"
   n="$(sed -n 2p "$cache" 2>/dev/null)"; n="${n:-0}"
   dir=right; [ $((n % 2)) = 1 ] && dir=below
-  if [ -n "$blk" ] && out="$(rex split -b "$blk" --split="$dir" --focus=false --label "$label" --json -- "${run[@]}" 2>/dev/null)"; then
+  if [ -n "$blk" ] && out="$("$REX" split -b "$blk" --split="$dir" --focus=false --label "$label" --json -- "${run[@]}" 2>/dev/null)"; then
     printf '%s\n%s\n' "$(printf '%s' "$out" | jq -r '.block_id // .id // .block.id // empty' 2>/dev/null)" "$((n + 1))" > "$cache"
-  elif out="$(rex window new Subagents --focus=false --json -- "${run[@]}" 2>/dev/null)"; then
+  elif out="$("$REX" window new -s "$REX_BLOCK" Subagents --focus=false --json -- "${run[@]}" 2>/dev/null)"; then
     printf '%s\n0\n' "$(printf '%s' "$out" | jq -r '.block_ids[0] // .blocks[0].id // empty' 2>/dev/null)" > "$cache"
   fi
-  rmdir "$lock" 2>/dev/null
+  rmdir "$lock" 2>/dev/null; locked=0
+  trap - EXIT
   return 0
 }
 
 case "$cmd" in
   open)
     [ -n "${REX_BLOCK:-}" ] || exit 0
+    REX="$(find_rex 2>/dev/null)" || exit 0
     mkdir -p "$STATE" 2>/dev/null && chmod 700 "$STATE" 2>/dev/null || exit 0
-    find "$STATE" -type f -mmin +1440 -delete 2>/dev/null
-    [ -e "$log" ] && exit 0
+    find "$STATE" -maxdepth 1 -type f \( -name '*.log' -o -name '*.done' \) -mmin +1440 -delete 2>/dev/null
+    [ "$("$ROOT/bin/rexcraft-cfg" "agents.$agent.panes")" = false ] && exit 0
     watch="$("$ROOT/bin/rexcraft-cfg" "agents.$agent.watch" | tr -d '"')"
     case "$watch" in split|tab|float) ;; *) exit 0 ;; esac
     close="$("$ROOT/bin/rexcraft-cfg" close_after)"
     case "$close" in ''|*[!0-9]*) close=30 ;; esac
-    : > "$log" || exit 0
-    ( trap '' HUP; spawn_pane "$watch" "$close" "$(clean "${4:-$agent $id}" 60)" "${5:-}" "${6:-}" "${7:-}" ) >/dev/null 2>&1 &
+    ( set -o noclobber; : > "$log" ) 2>/dev/null || exit 0
+    ( trap '' HUP; spawn_pane "$watch" "$close" "$(clean "${4:-$agent $id}" 60)" "${5:-}" "${6:-}" "${7:-}" ) >/dev/null 2>&1 </dev/null &
     ;;
   line)
     [ -e "$log" ] && [ ! -e "$donef" ] && printf '%s\n' "$(clean "${4:-}" 300)" >> "$log"

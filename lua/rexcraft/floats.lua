@@ -5,7 +5,8 @@ local util = require("rexcraft.util")
 local M = {}
 
 local function open_float(ctx, opts)
-  local dir = opts.cwd or util.cwd(ctx) or util.cfg.projects_dir or util.HOME
+  local is_remote = ctx and ctx.server ~= nil
+  local dir = opts.cwd or util.cwd(ctx) or (not is_remote and (util.cfg.projects_dir or util.HOME) or nil)
   local bounds = opts.bounds or util.cfg.floats.agent
   local res, err = rex.session.new_layer{
     bounds = bounds,
@@ -36,12 +37,15 @@ function M.setup()
     category = "Rexcraft",
     keywords = "git lazygit diff commit status float overlay popup",
     run = function(ctx)
+      local is_remote = ctx and ctx.server ~= nil
       local dir = util.cwd(ctx)
-      local root = util.git_root(dir) or dir or cfg.projects_dir
+      local root = (not is_remote and util.git_root(dir)) or dir or (not is_remote and cfg.projects_dir or nil)
+      local lg = (not is_remote and util.resolve_cmds({ "lazygit" }).lazygit) or "lazygit"
+      local suffix = root and util.basename(root) or ""
       return open_float(ctx, {
-        label = "lazygit · " .. util.basename(root),
+        label = suffix ~= "" and ("lazygit · " .. suffix) or "lazygit",
         cwd = root,
-        command = { "lazygit" },
+        command = { lg },
         bounds = cfg.floats.lazygit,
       })
     end,
@@ -54,9 +58,11 @@ function M.setup()
     category = "Rexcraft",
     keywords = "scratch shell float popup overlay terminal",
     run = function(ctx)
-      local dir = util.cwd(ctx) or cfg.projects_dir
+      local is_remote = ctx and ctx.server ~= nil
+      local dir = util.cwd(ctx) or (not is_remote and cfg.projects_dir or nil)
+      local suffix = dir and util.basename(dir) or ""
       return open_float(ctx, {
-        label = "scratch · " .. util.basename(dir),
+        label = suffix ~= "" and ("scratch · " .. suffix) or "scratch",
         cwd = dir,
         bounds = cfg.floats.shell,
       })

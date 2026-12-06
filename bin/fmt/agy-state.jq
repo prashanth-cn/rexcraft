@@ -1,1 +1,1 @@
-if .status == "RUNNING" then "run" elif .type == "PLANNER_RESPONSE" and ((.tool_calls // []) | length) == 0 then "final" else "step" end
+if type != "object" then "step" elif .status == "RUNNING" then "run" elif .type == "PLANNER_RESPONSE" and ((.tool_calls | if type == "array" then . else [] end) | length) == 0 then "final" else "step" end

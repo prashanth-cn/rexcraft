@@ -26,7 +26,7 @@ assets/           icon (SVG, PNG, animated SVG)
 
 `scripts/check.sh` runs syntax checks, lint, JSON checks, the agy plugin check, the config load, the key table check, the tests and a check that the links in the docs resolve. `scripts/check.sh --hygiene` adds a scan for leaked private names.
 
-Tests are in `tests/` (unit, install, pane and settings tests).
+Tests are in `tests/` (unit, hook, pane, watch, fmt, ext, checklist, doctor, settings and install tests) plus `claude plugin test claude-mod`.
 
 ## The key table
 

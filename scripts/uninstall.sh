@@ -22,8 +22,8 @@ done
 
 echo "==> Uninstalling rexcraft..."
 
-"$SCRIPT_DIR/guardian-ctl.sh" stop || true
 "$SCRIPT_DIR/guardian-ctl.sh" uninstall-service || true
+"$SCRIPT_DIR/guardian-ctl.sh" stop || true
 
 CONF_DIR="$(rex_conf_dir)"
 unlink_ours "$CONF_DIR/rexcraft"
@@ -33,7 +33,7 @@ block_remove "$CONF_DIR/init.lua" "-- >>> rexcraft >>>" "-- <<< rexcraft <<<"
 block_remove "$HOME/.zshrc" "# >>> rexcraft >>>" "# <<< rexcraft <<<"
 
 CFG="$(cfg_file)"
-if [ -f "$CFG" ] && [ "$YES" = 0 ] && [ -r /dev/tty ]; then
+if [ -f "$CFG" ] && [ "$YES" = 0 ] && { : < /dev/tty; } 2>/dev/null; then
   printf 'Delete your rexcraft config %s? [y/N] ' "$CFG" > /dev/tty
   read -r ans < /dev/tty || ans=""
   case "$ans" in

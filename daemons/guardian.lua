@@ -26,8 +26,8 @@ rex.exec({ "mkdir", "-p", "-m", "700", CACHE_DIR }, { env = util.EXEC_ENV, timeo
 
 local NOTABLE = {}
 for _, a in pairs(cfg.agents) do
-  local proc = a.proc or (type(a.cmd) == "table" and a.cmd[1])
-  if proc then NOTABLE[proc] = proc end
+  local proc = a.proc or (type(a.cmd) == "table" and util.basename(a.cmd[1]))
+  if proc and proc ~= "" then NOTABLE[proc] = proc end
 end
 for _, n in ipairs({ "nvim", "vim", "lazygit", "htop", "btop", "node", "vite", "python3", "psql", "ssh", "cargo", "go" }) do
   NOTABLE[n] = n
@@ -36,20 +36,22 @@ NOTABLE.python3 = "python"
 
 local AGENT_CMDS = {}
 for _, a in pairs(cfg.agents) do
-  local proc = a.proc or (type(a.cmd) == "table" and a.cmd[1])
-  if proc then AGENT_CMDS[proc] = true end
+  local proc = a.proc or (type(a.cmd) == "table" and util.basename(a.cmd[1]))
+  if proc and proc ~= "" then AGENT_CMDS[proc] = true end
 end
 
 local SHELL_NAMES = { zsh = true, bash = true, fish = true, sh = true, dash = true, login = true }
 
--- block_id -> { session_id, window_id, dir, branch, proc, ports, managed_label, last_label, resume, status }
+-- block_id -> { session_id, window_id, dir, branch, proc, ports, managed_label, last_label, resume, seen_working, status }
 local blocks = {}
 local managed_windows = {} -- window_id -> label we set
 local win_info = {}        -- window_id -> { label, blocks }
 local win_views = {}       -- window_id -> { session_id, win }
 local session_wins = {}    -- session_id -> { [window_id] = true }
+local session_blocks = {}  -- session_id -> { [block_id] = true }
 local live_blocks = {}     -- block_id -> window_id
 local closed_by_win = {}   -- block_id -> ts (blocks already saved as part of a closed window)
+local pending_panes = {}   -- block_id -> { st, timer } (brief stash in case window_closed follows block_closed)
 local active_window = {}   -- session_id -> active window_id
 local view_timers = {}     -- session_id -> debounce timer
 local auto_close_timers = {} -- block_id -> close countdown timer
@@ -138,16 +140,21 @@ local function update_labels(session_id, block_id)
   rename_window(b)
 end
 
--- Read a session's windows: tab labels, block counts, active window. Attach once on a 409.
+-- Read a session's windows: tab labels, block counts, active window. Attach on 409.
 local attached = false
 local function view_of(session_id)
   local view, err = rex.session.view{ session_id = session_id }
-  if err ~= nil and not attached and is_conflict(err) then
-    attached = true
-    local _, aerr = rex.call("session.attach_all", { event_scope = "session" })
-    if aerr ~= nil then
-      rex.log("warn", "attach_all failed: " .. tostring(aerr))
-      return nil, aerr
+  if err ~= nil and is_conflict(err) then
+    if not attached then
+      local _, aerr = rex.call("session.attach_all", { event_scope = "session" })
+      if aerr == nil then
+        attached = true
+      else
+        rex.log("warn", "attach_all failed: " .. tostring(aerr))
+        rex.call("session.attach", { session_id = session_id })
+      end
+    else
+      rex.call("session.attach", { session_id = session_id })
     end
     view, err = rex.session.view{ session_id = session_id }
   end
@@ -160,31 +167,41 @@ local function fetch_resume(sid, bid)
   b.resume = history.pick_resume(res)
 end
 
-local function record_closed(entry)
-  if not entry then return end
-  local st = history.read_state(CLOSED_PATH)
-  st.entries = history.push(st.entries, entry)
-  history.write_state(CLOSED_PATH, st)
+local function sweep_closed_by_win(now)
+  for bid, ts in pairs(closed_by_win) do
+    if (now - ts) >= 180 then closed_by_win[bid] = nil end
+  end
 end
 
-local function prune_live_history()
-  local st = history.read_state(CLOSED_PATH)
-  if #st.entries == 0 then return end
-  local next_entries, changed, restored = history.prune_live(st.entries, win_views, live_blocks)
-  if changed then
-    st.entries = next_entries
-    if restored then
-      local wv = restored.window_id and win_views[restored.window_id]
-      st.last_reopen = {
-        at = os.time(),
-        session_id = (wv and wv.session_id) or restored.session_id,
-        window_id = restored.window_id,
-        label = restored.label,
-        source = "undo",
-      }
-    end
+local function record_closed(entry)
+  if not entry then return end
+  history.with_lock(history.lock_path(CLOSED_PATH), function()
+    local st = history.read_state(CLOSED_PATH)
+    st.entries = history.push(st.entries, entry)
     history.write_state(CLOSED_PATH, st)
-  end
+  end, { fail_soft = true, max_tries = 30 })
+end
+
+local function prune_live_history(mark_reopen)
+  history.with_lock(history.lock_path(CLOSED_PATH), function()
+    local st = history.read_state(CLOSED_PATH)
+    if #st.entries == 0 then return end
+    local next_entries, changed, restored = history.prune_live(st.entries, win_views, live_blocks)
+    if changed then
+      st.entries = next_entries
+      if mark_reopen and restored then
+        local wv = restored.window_id and win_views[restored.window_id]
+        st.last_reopen = {
+          at = os.time(),
+          session_id = (wv and wv.session_id) or restored.session_id,
+          window_id = restored.window_id,
+          label = restored.label,
+          source = "undo",
+        }
+      end
+      history.write_state(CLOSED_PATH, st)
+    end
+  end, { fail_soft = true, max_tries = 30 })
 end
 
 local function capture_window_close(wid)
@@ -195,7 +212,25 @@ local function capture_window_close(wid)
     return
   end
   local now = os.time()
-  local snap = history.snapshot_window(wv.session_id, wv.win, blocks, now)
+  sweep_closed_by_win(now)
+  local merged = {}
+  for _, layer in ipairs(wv.win.layers or {}) do
+    for _, blk in ipairs(layer.blocks or {}) do
+      local bid = blk.block_id
+      if bid then
+        local p = pending_panes[bid]
+        if p then
+          if p.timer then p.timer:cancel() end
+          merged[bid] = p.st
+          pending_panes[bid] = nil
+        elseif blocks[bid] then
+          merged[bid] = blocks[bid]
+        end
+        live_blocks[bid] = nil
+      end
+    end
+  end
+  local snap = history.snapshot_window(wv.session_id, wv.win, merged, now)
   if snap then
     for _, layer in ipairs(wv.win.layers or {}) do
       for _, blk in ipairs(layer.blocks or {}) do
@@ -209,11 +244,11 @@ local function capture_window_close(wid)
   win_info[wid] = nil
 end
 
-local function refresh_view(session_id)
+local function refresh_view(session_id, from_hydrate)
   local view = view_of(session_id)
   if type(view) ~= "table" then return nil end
   active_window[session_id] = view.active_window_id
-  local seen_wins = {}
+  local seen_wins, seen_blocks = {}, {}
   for _, win in ipairs(view.windows or {}) do
     seen_wins[win.window_id] = true
     win_views[win.window_id] = { session_id = session_id, win = win }
@@ -224,6 +259,7 @@ local function refresh_view(session_id)
       for _, blk in ipairs(layer.blocks or {}) do
         local bid = blk.block_id
         if bid then
+          seen_blocks[bid] = true
           live_blocks[bid] = win.window_id
           local b = blocks[bid]
           if not b and blk.creator_name == util.TERMINAL then
@@ -244,13 +280,19 @@ local function refresh_view(session_id)
       end
     end
   end
+  for prev_bid in pairs(session_blocks[session_id] or {}) do
+    if not seen_blocks[prev_bid] and blocks[prev_bid] and blocks[prev_bid].session_id == session_id then
+      live_blocks[prev_bid] = nil
+    end
+  end
+  session_blocks[session_id] = seen_blocks
   for prev_wid in pairs(session_wins[session_id] or {}) do
     if not seen_wins[prev_wid] and win_views[prev_wid] and win_views[prev_wid].session_id == session_id then
       capture_window_close(prev_wid)
     end
   end
   session_wins[session_id] = seen_wins
-  prune_live_history()
+  prune_live_history(not from_hydrate)
   return view
 end
 
@@ -330,13 +372,12 @@ end
 
 local function handle_auto_close(sid, bid, b, ev_id, rec)
   if status_key(ev_id) ~= "" then return end
+  local state = type(rec) == "table" and tostring(rec.state or ""):lower() or ""
+  if state == "working" then b.seen_working = true end
   local armed = rules.read_auto_close(AUTO_CLOSE_PATH)[bid]
   if not armed then return end
-  local action = rules.auto_close_action(type(rec) == "table" and rec.state or nil, b.seen_working)
-  if action == "working" then
-    b.seen_working = true
-    cancel_auto_close(bid)
-  elseif action == "cancel" then
+  local action = rules.auto_close_action(state, b.seen_working)
+  if action == "working" or action == "cancel" then
     cancel_auto_close(bid)
   elseif action == "schedule" then
     cancel_auto_close(bid)
@@ -348,8 +389,12 @@ local function handle_auto_close(sid, bid, b, ev_id, rec)
       local root = cur.status and cur.status[""]
       if not (type(root) == "table" and tostring(root.state or ""):lower() == "done") then return end
       if not rules.read_auto_close(AUTO_CLOSE_PATH)[bid] then return end
+      local _, cerr = rex.call("block.close", { session_id = cur.session_id or sid, block_id = bid, undoable = true })
+      if cerr ~= nil and not tostring(cerr):lower():find("not_found", 1, true) then
+        rex.log("warn", "auto_close block.close failed: " .. tostring(cerr))
+        return
+      end
       rules.disarm_auto_close(AUTO_CLOSE_PATH, bid)
-      rex.call("block.close", { session_id = cur.session_id or sid, block_id = bid, undoable = true })
     end)
   end
 end
@@ -429,8 +474,21 @@ rex.on("block_closed", function(ctx, ev)
   local from_win = closed_by_win[bid]
   closed_by_win[bid] = nil
   if b and not (from_win and (now - from_win) < 180) then
-    local snap = history.snapshot_pane(b.session_id or ctx.session_id, bid, b, b.last_label or b.managed_label, now)
-    if snap then record_closed(snap) end
+    -- briefly stash in case window_closed or debounced refresh_view captures the whole window
+    if pending_panes[bid] and pending_panes[bid].timer then pending_panes[bid].timer:cancel() end
+    local sid = b.session_id or ctx.session_id
+    local lbl = b.last_label or b.managed_label
+    local st_copy = b
+    pending_panes[bid] = {
+      st = st_copy,
+      timer = rex.after(1.0, function()
+        pending_panes[bid] = nil
+        local fw = closed_by_win[bid]
+        if fw and (os.time() - fw) < 180 then return end
+        local snap = history.snapshot_pane(sid, bid, st_copy, lbl, now)
+        if snap then record_closed(snap) end
+      end),
+    }
   end
   live_blocks[bid] = nil
   cancel_auto_close(bid)
@@ -453,6 +511,7 @@ rex.on("session_destroyed", function(ctx, ev)
     capture_window_close(wid)
   end
   session_wins[sid] = nil
+  session_blocks[sid] = nil
   for bid, b in pairs(blocks) do
     if b.session_id == sid then
       live_blocks[bid] = nil
@@ -477,7 +536,7 @@ local function hydrate()
   local count = 0
   for _, sess in ipairs(list.sessions or {}) do
     local sid = sess.session_id
-    local view = refresh_view(sid)
+    local view = refresh_view(sid, true)
     for _, blk in ipairs(type(view) == "table" and util.collect_view_blocks(view) or {}) do
       if blk.creator_name == util.TERMINAL then
         local bid = blk.block_id

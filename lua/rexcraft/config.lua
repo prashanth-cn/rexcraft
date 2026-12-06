@@ -304,14 +304,24 @@ function M.load(opts)
   if not home or home == "" then error("rexcraft: HOME is not set", 0) end
   local file = M.read(M.path())
   local settings = file.settings
+  if settings ~= nil and type(settings) ~= "table" then
+    error("rexcraft: settings must be a table", 0)
+  end
   file.settings = nil
   local cfg = M.merge(M.defaults, file)
   check_keys(cfg)
   M.normalize_agents(cfg)
   M.apply_settings(cfg, settings or {})
-  cfg = M.merge(cfg, opts or {})
+  local opts_copy = copy(opts or {})
+  local opt_settings = opts_copy.settings
+  if opt_settings ~= nil and type(opt_settings) ~= "table" then
+    error("rexcraft: settings must be a table", 0)
+  end
+  opts_copy.settings = nil
+  cfg = M.merge(cfg, opts_copy)
   check_keys(cfg)
   M.normalize_agents(cfg)
+  if opt_settings then M.apply_settings(cfg, opt_settings) end
   if not (cfg.agents or {})[cfg.default_agent] then
     error("rexcraft: default_agent '" .. tostring(cfg.default_agent) .. "' is not in agents", 0)
   end
@@ -400,7 +410,8 @@ function M.resolve_bindings(cfg)
       for k, v in pairs(ov) do b[k] = v end
     end
     local keep = ov ~= false and not (b.id == "resize" and not keys.resize)
-    if keep and b.id == "resize" and b.key == false then b.key = keys.resize end
+    local explicit_no_key = type(ov) == "table" and ov.key == false
+    if keep and b.id == "resize" and b.key == false and not explicit_no_key then b.key = keys.resize end
     if keep and b.seq then
       local leader = (keys.leaders or {})[b.seq]
       if not leader then
@@ -412,6 +423,8 @@ function M.resolve_bindings(cfg)
     local agent = b.args and b.args.agent
     if agent == "default" then agent = cfg.default_agent end
     if keep and agent and not (cfg.agents or {})[agent] then keep = false end
+    local swarm = b.args and b.args.swarm
+    if keep and swarm and not (cfg.swarms or {})[swarm] then keep = false end
     if keep then
       local title = b.title
       if not title and b.args and b.args.swarm then

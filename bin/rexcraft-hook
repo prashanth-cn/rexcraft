@@ -23,14 +23,16 @@ drain() { [ "$EVENT" = context ] || cat >/dev/null 2>&1; }
 clean() { tr -d '\000-\037\177'; }
 cfgv() { [ -x "$CFG" ] && "$CFG" "$1" 2>/dev/null; }
 has() { case " $1 " in *" $2 "*) return 0 ;; esac; return 1; }
-once() { # marker-name: true the first time only
+once() { # marker-name: true the first time only (atomic)
   local m
   m="$STATE/$(printf %s "$1" | tr -cd 'A-Za-z0-9-')"
-  [ -e "$m" ] && return 1
-  : > "$m"
+  ( set -o noclobber; : > "$m" ) 2>/dev/null
 }
 
-[ -n "$AGENT" ] || { drain; empty; exit 0; }
+case "$AGENT" in
+  claude|agy|codex|opencode|pi|omp|copilot|droid) ;;
+  *) drain; empty; exit 0 ;;
+esac
 case "$EVENT" in
   session-start|pre-invocation|report|context) ;;
   *) drain; empty; exit 0 ;;
@@ -41,8 +43,41 @@ if ! command -v jq >/dev/null 2>&1 || [ -z "${REX_BLOCK:-}" ]; then
   exit 0
 fi
 
-PAYLOAD=""
-[ "$EVENT" = context ] || PAYLOAD="$(cat 2>/dev/null || true)"
+REX_BIN="$(find_rex 2>/dev/null || true)"
+
+rex_session_start() {
+  local out
+  has "$REX_HOOK_NATIVE" "$AGENT" && return 0
+  [ -n "$REX_BIN" ] || return 0
+  out="$("$REX_BIN" __internal session-start --agent "$AGENT" </dev/null 2>/dev/null)" || return 0
+  printf '%s' "$out"
+}
+
+context_text() {
+  local rules="$ROOT/rules/rexcraft.md" rex_ctx="" rules_ctx="" who=""
+  rex_ctx="$(rex_session_start)"
+  if [ "$(cfgv "agents.$AGENT.panes")" != false ] && [ -f "$rules" ]; then
+    [ -n "$REX_BIN" ] && who="$("$REX_BIN" whoami --json </dev/null 2>/dev/null | jq -r 'select(.session_id and .window_id and .block_id) | "session=\(.session_id) window=\(.window_id) block=\(.block_id)"' 2>/dev/null | clean || true)"
+    rules_ctx="$(awk 'NR==1&&$0=="---"{f=1;next} f&&$0=="---"{f=0;next} !f{if(!p&&$0=="")next; p=1; print}' "$rules")"
+    if [ -n "$who" ] || [ -z "$rex_ctx" ]; then
+      rules_ctx="$(printf '%s\n\nRex: %s' "$rules_ctx" "${who:-block=$REX_BLOCK}")"
+    fi
+  fi
+  if [ -n "$rex_ctx" ] && [ -n "$rules_ctx" ]; then
+    printf '%s\n\n%s\n' "$rex_ctx" "$rules_ctx"
+  elif [ -n "$rex_ctx" ]; then
+    printf '%s\n' "$rex_ctx"
+  elif [ -n "$rules_ctx" ]; then
+    printf '%s\n' "$rules_ctx"
+  fi
+}
+
+if [ "$EVENT" = context ]; then
+  context_text
+  exit 0
+fi
+
+PAYLOAD="$(cat 2>/dev/null || true)"
 mkdir -m 700 "$STATE" 2>/dev/null
 if [ -n "${REXCRAFT_HOOK_DEBUG:-}" ]; then
   printf '%s' "$PAYLOAD" > "$STATE/$AGENT-$EVENT.json" 2>/dev/null || true
@@ -79,34 +114,6 @@ if has "$NEEDS_TTY" "$AGENT" && [ -z "${REXCRAFT_AGENT_PID:-}" ] && [ -z "${REXC
   [ -n "$AGENT_PID" ] && tty_name="$(ps -o tty= -p "$AGENT_PID" 2>/dev/null | tr -d ' ')"
   case "$tty_name" in ''|'?'|'??') empty; exit 0 ;; esac
 fi
-REX_BIN="$(find_rex 2>/dev/null || true)"
-
-rex_session_start() {
-  local out
-  has "$REX_HOOK_NATIVE" "$AGENT" && return 0
-  [ -n "$REX_BIN" ] || return 0
-  out="$("$REX_BIN" __internal session-start --agent "$AGENT" 2>/dev/null)" || return 0
-  printf '%s' "$out"
-}
-
-context_text() {
-  local rules="$ROOT/rules/rexcraft.md" rex_ctx="" rules_ctx="" who=""
-  rex_ctx="$(rex_session_start)"
-  if [ "$(cfgv "agents.$AGENT.panes")" != false ] && [ -f "$rules" ]; then
-    [ -n "$REX_BIN" ] && who="$("$REX_BIN" whoami --json 2>/dev/null | jq -r '"session=\(.session_id) window=\(.window_id) block=\(.block_id)"' 2>/dev/null | clean || true)"
-    rules_ctx="$(awk 'NR==1&&$0=="---"{f=1;next} f&&$0=="---"{f=0;next} !f{if(!p&&$0=="")next; p=1; print}' "$rules")"
-    if [ -n "$who" ] || [ -z "$rex_ctx" ]; then
-      rules_ctx="$(printf '%s\n\nRex: %s' "$rules_ctx" "${who:-block=$REX_BLOCK}")"
-    fi
-  fi
-  if [ -n "$rex_ctx" ] && [ -n "$rules_ctx" ]; then
-    printf '%s\n\n%s\n' "$rex_ctx" "$rules_ctx"
-  elif [ -n "$rex_ctx" ]; then
-    printf '%s\n' "$rex_ctx"
-  elif [ -n "$rules_ctx" ]; then
-    printf '%s\n' "$rules_ctx"
-  fi
-}
 
 report() {
   [ -n "$ID" ] || return 0
@@ -114,7 +121,7 @@ report() {
   [ -x "$ROOT/bin/rexcraft-report" ] || return 0
   local a=("$AGENT" "$ID")
   [ -n "$CWD" ] && a+=(--cwd "$CWD")
-  [ -n "$PID" ] && a+=(--pid "$PID")
+  [ -n "$AGENT_PID" ] && a+=(--pid "$AGENT_PID")
   [ "$EVENT" = report ] && a+=(--again)
   "$ROOT/bin/rexcraft-report" "${a[@]}" >/dev/null 2>&1 || true
 }
@@ -135,20 +142,21 @@ label() {
 watcher() {
   has "$WATCHERS" "$AGENT" && [ -x "$ROOT/bin/rexcraft-watch" ] || return 0
   [ "$(cfgv "agents.$AGENT.panes")" = false ] && return 0
-  [ "$(cfgv "agents.$AGENT.watch")" = '"off"' ] && return 0
-  nohup "$ROOT/bin/rexcraft-watch" "$AGENT" "$ID" "$AGENT_PID" "$TRANSCRIPT" >/dev/null 2>&1 &
+  case "$(cfgv "agents.$AGENT.watch")" in '"split"'|'"tab"'|'"float"') ;; *) return 0 ;; esac
+  nohup "$ROOT/bin/rexcraft-watch" "$AGENT" "$ID" "$AGENT_PID" "$TRANSCRIPT" >/dev/null 2>&1 </dev/null &
 }
 
 # an agy subagent conversation gets one watch-only pane that follows its transcript
 watch_subagent() {
   local hint title
+  [ "$(cfgv agents.agy.panes)" = false ] && return 0
   case "$(cfgv agents.agy.watch)" in '"split"'|'"tab"'|'"float"') ;; *) return 0 ;; esac
   [ -n "$SUB" ] && [ -n "$ID" ] && [ "$SUB" != "$ID" ] && [ -f "$TRANSCRIPT" ] || return 0
   [ -x "$PANE" ] || return 0
   once "sub-$SUB-$REX_BLOCK" || return 0
   hint="$(head -n 5 "$TRANSCRIPT" 2>/dev/null | jq -r 'select(.type == "SYSTEM_MESSAGE") | .content | capture("content=(?<t>[^\n]*)").t' 2>/dev/null | head -n 1 | clean | cut -c1-40)"
   title="agy subagent ${hint:-${SUB:0:8}}"
-  nohup "$PANE" open agy "$SUB" "$title" "$TRANSCRIPT" "$AGENT_PID" agy >/dev/null 2>&1 &
+  nohup "$PANE" open agy "$SUB" "$title" "$TRANSCRIPT" "$AGENT_PID" agy >/dev/null 2>&1 </dev/null &
 }
 
 find "$STATE" -type f -mtime +1 -delete 2>/dev/null

@@ -124,7 +124,7 @@ function M.swarm_layout(swarm, agent, dir, ctx)
     error("rexcraft: swarm '" .. swarm .. "' lead_ratio must be between 0 and 1, got " .. tostring(ratio), 0)
   end
   local a = M.resolve_agent(agent, ctx)
-  local cmd = M.build_cmd(a, nil)
+  local cmd = M.build_cmd(a, nil, ctx ~= nil and ctx.server ~= nil)
   local function worker(label)
     return util.block{ label = a.label .. "-" .. label, cwd = dir, command = cmd }
   end
@@ -149,19 +149,25 @@ end
 -- Optionally create a sibling git worktree so parallel agents never collide
 local function create_worktree(repo_root, wt_name)
   local slug = util.slug(wt_name)
-  local parent = repo_root:match("^(.*)/[^/]+$") or util.cfg.projects_dir
+  local parent = repo_root:match("^(.*)/[^/]+$")
+  if not parent or parent == "" then parent = util.cfg.projects_dir end
   local wt_path = parent .. "/" .. util.basename(repo_root) .. "-wt-" .. slug
   local branch = "wt/" .. slug
 
+  local exists = util.exec({ "git", "show-ref", "--verify", "--quiet", "refs/heads/" .. branch }, { cwd = repo_root, timeout = 5 })
+  if exists and exists.ok then
+    local r2, err2 = util.exec({ "git", "worktree", "add", wt_path, branch }, { cwd = repo_root, timeout = 15 })
+    if not (r2 and r2.ok) then
+      error("rexcraft: git worktree failed: " .. util.trim(r2 and r2.stderr or tostring(err2)), 0)
+    end
+    return wt_path, branch
+  end
   local r, err = util.exec({ "git", "worktree", "add", "-b", branch, wt_path }, { cwd = repo_root, timeout = 15 })
   if r == nil then
     error("rexcraft: git worktree failed: " .. tostring(err), 0)
   end
   if not r.ok then
-    local r2 = util.exec({ "git", "worktree", "add", wt_path, branch }, { cwd = repo_root, timeout = 15 })
-    if not (r2 and r2.ok) then
-      error("rexcraft: git worktree failed: " .. util.trim(r2 and r2.stderr or r.stderr), 0)
-    end
+    error("rexcraft: git worktree failed: " .. util.trim(r.stderr), 0)
   end
   return wt_path, branch
 end
@@ -385,14 +391,14 @@ function M.setup()
         error("rexcraft: unknown placement '" .. placement .. "'", 0)
       end
 
-      local wt_branch = nil
+      local wt_branch, wt_repo, wt_name = nil, nil, nil
       if placement == "worktree_tab" or has_worktree then
         if not local_ctx then error("rexcraft: worktrees need a local pane", 0) end
-        local repo_root = util.git_root(dir)
-        if not repo_root then
+        wt_repo = util.git_root(dir)
+        if not wt_repo then
           error("rexcraft: current directory is not inside a git repository", 0)
         end
-        local wt_name = args.worktree
+        wt_name = args.worktree
         if not has_worktree then
           local typed = util.ask("input", {
             title = "Worktree and branch name",
@@ -402,7 +408,6 @@ function M.setup()
           if typed == nil or util.trim(typed) == "" then return end
           wt_name = util.trim(typed)
         end
-        dir, wt_branch = create_worktree(repo_root, wt_name)
         if placement == "worktree_tab" then placement = "new_tab" end
       end
 
@@ -417,11 +422,32 @@ function M.setup()
         prompt = util.trim(typed)
       end
 
-      local label = args.label or (a.label .. " · " .. (wt_branch or util.basename(dir)))
-      local cmd = M.build_cmd(a, prompt, placement:match("^remote:") ~= nil)
+      local s_name = nil
+      if placement == "new_session" then
+        s_name = args.label
+        if (not s_name or s_name == "") and interactive then
+          local typed = util.ask("input", {
+            title = "New session name",
+            value = util.slug(util.basename(dir or wt_name or a.label) .. "-" .. a.label),
+            confirm = "Create session",
+          })
+          if typed == nil then return end
+          s_name = util.trim(typed)
+        end
+      end
+
+      if wt_repo and wt_name then
+        dir, wt_branch = create_worktree(wt_repo, wt_name)
+      end
+
+      local suffix = wt_branch or (dir and util.basename(dir)) or nil
+      local label = args.label or (suffix and suffix ~= "" and (a.label .. " · " .. suffix) or a.label)
+      local is_remote = (not local_ctx) or placement:match("^remote:") ~= nil
+      local cmd = M.build_cmd(a, prompt, is_remote)
       local auto_close_delay = nil
-      if a.cmd and not placement:match("^remote:") then
-        auto_close_delay = rules.resolve_auto_close(args.auto_close, (cfg.dispatch or {}).auto_close, prompt ~= nil and prompt ~= "")
+      if a.cmd and not is_remote then
+        local has_prompt = (prompt ~= nil and prompt ~= "") and not placement:match("^swarm:")
+        auto_close_delay = rules.resolve_auto_close(args.auto_close, (cfg.dispatch or {}).auto_close, has_prompt)
       end
 
       local function arm_result(res)
@@ -471,24 +497,14 @@ function M.setup()
         local res, err = rex.session.new_window{
           window_label = "Swarm · " .. a.label,
           focus = true,
-          layout = M.swarm_layout(placement:sub(7), resolved_key, dir),
+          layout = M.swarm_layout(placement:sub(7), resolved_key, dir, ctx),
         }
         if err ~= nil then error("rexcraft: swarm tab failed: " .. tostring(err), 0) end
         return arm_result(res)
 
       elseif placement == "new_session" then
-        local s_name = args.label
-        if (not s_name or s_name == "") and interactive then
-          local typed = util.ask("input", {
-            title = "New session name",
-            value = util.slug(util.basename(dir) .. "-" .. a.label),
-            confirm = "Create session",
-          })
-          if typed == nil then return end
-          s_name = util.trim(typed)
-        end
         if not s_name or s_name == "" then
-          s_name = util.slug(util.basename(dir) .. "-" .. a.label)
+          s_name = util.slug(util.basename(dir or a.label) .. "-" .. a.label)
         end
         local created, err = rex.call("session.create", {
           label = s_name,
@@ -529,7 +545,7 @@ function M.setup()
       local res, err = rex.session.new_window{
         window_label = args.label or ("Swarm · " .. a.label),
         focus = true,
-        layout = M.swarm_layout(args.swarm or "grid", key, dir),
+        layout = M.swarm_layout(args.swarm or "grid", key, dir, ctx),
       }
       if err ~= nil then error("rexcraft: swarm_grid failed: " .. tostring(err), 0) end
       return res
@@ -543,15 +559,17 @@ function M.setup()
     category = "Rexcraft",
     keywords = "float pair agent diff review overlay split",
     run = function(ctx)
-      local dir = util.cwd(ctx) or cfg.projects_dir
-      local root = util.git_root(dir) or dir
-      local a = M.resolve_agent(cfg.workspace.agent)
+      local is_remote = ctx and ctx.server ~= nil
+      local dir = util.cwd(ctx) or (not is_remote and cfg.projects_dir or nil)
+      local root = (not is_remote and util.git_root(dir)) or dir
+      local a = M.resolve_agent(cfg.workspace.agent, ctx)
+      local lg = (not is_remote and util.resolve_cmds({ "lazygit" }).lazygit) or "lazygit"
       local res, err = rex.session.new_layer{
         bounds = cfg.floats.pair,
         focus = true,
         layout = util.hsplit(0.55,
-          util.block{ label = a.label .. " · review", cwd = root, command = M.build_cmd(a, nil) },
-          util.block{ label = "lazygit", cwd = root, command = { "lazygit" } }
+          util.block{ label = a.label .. " · review", cwd = root, command = M.build_cmd(a, nil, is_remote) },
+          util.block{ label = "lazygit", cwd = root, command = { lg } }
         ),
       }
       if err ~= nil then error("rexcraft: couldn't open floating pair (" .. tostring(err) .. ")", 0) end
@@ -638,7 +656,9 @@ function M.setup()
           if host == nil then return end
         end
       end
-      local a = M.resolve_agent(args.agent)
+      local agent_key = args.agent
+      if agent_key == nil and not util.interactive(ctx) then agent_key = "self" end
+      local a = M.resolve_agent(agent_key, ctx)
       return open_remote(ctx, host, a, util.slug(a.label .. "-" .. host), nil, M.build_cmd(a, nil, true))
     end,
   }

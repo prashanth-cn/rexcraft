@@ -103,7 +103,7 @@ for a in $(bash "$SCRIPT_DIR/integrations.sh" list); do
       else
         info "rex skill status --json is not available; skipped"
       fi
-      HOOKS="$(jq '[.hooks.SessionStart[]?.hooks[]?.command // empty | select(test("rex __internal session-start --agent claude"))] | length' "$HOME/.claude/settings.json" 2>/dev/null || echo 0)"
+      HOOKS="$(jq '[.hooks.SessionStart[]?.hooks[]?.command // empty | select(test("rex __internal session-start --agent claude"))] | length' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json" 2>/dev/null || echo 0)"
       if [ "$HOOKS" = "1" ]; then
         ok "settings.json has exactly one Rex SessionStart hook"
       else
