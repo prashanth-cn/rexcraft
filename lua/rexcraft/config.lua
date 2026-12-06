@@ -45,6 +45,7 @@ local BINDINGS = {
   bind("layout_lazygit", "layout", "g", "float_lazygit", nil, "Floating lazygit", "Lazygit overlay in the current repo"),
   bind("layout_shell", "layout", "s", "float_shell", nil, "Floating shell", "Scratch shell overlay in this directory"),
   bind("promote_tab", "layout", "p", "promote_tab_to_session", nil, "Promote tab to session…", "Move this tab and its processes to a new session"),
+  bind("reopen_window", "layout", "r", "reopen_window", nil, "Reopen closed tab", "Undo the last close, or restore from history"),
   bind("tab_unread", "layout", "u", "client.tab.unread", nil, "Mark tab unread", "Flag the current tab as unread"),
   bind("tab_mute", "layout", "q", "client.tab.mute", nil, "Mute tab", "Silence notifications from the current tab"),
   bind("tab_next_session", "layout", "n", "client.tab.move_to_next_session", nil, "Move tab to next session", "Send this tab to the next session"),

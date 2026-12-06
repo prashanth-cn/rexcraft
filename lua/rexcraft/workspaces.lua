@@ -2,6 +2,7 @@
 
 local util = require("rexcraft.util")
 local agents = require("rexcraft.agents")
+local history = require("rexcraft.history")
 
 local M = {}
 
@@ -104,6 +105,161 @@ local function local_git_root(ctx)
   local root = util.git_root(util.cwd(ctx))
   if not root then error("rexcraft: current pane is not inside a git repository", 0) end
   return root
+end
+
+local function view_or_attach(sid)
+  local view, err = rex.session.view{ session_id = sid }
+  if err ~= nil and agents.is_conflict(err) then
+    rex.call("session.attach", { session_id = sid })
+    view = rex.session.view{ session_id = sid }
+  end
+  return type(view) == "table" and view or nil
+end
+
+local function snapshot_live(ctx)
+  local sessions, windows, blocks, win_labels = {}, {}, {}, {}
+  local listed = rex.call("session.list")
+  local function add_session(sid)
+    if not sid or sessions[sid] then return end
+    sessions[sid] = true
+    local view = view_or_attach(sid)
+    if not view then return end
+    for _, w in ipairs(view.windows or {}) do
+      windows[w.window_id] = sid
+      win_labels[w.window_id] = w.label
+      for _, layer in ipairs(w.layers or {}) do
+        for _, blk in ipairs(layer.blocks or {}) do
+          if blk.block_id then blocks[blk.block_id] = w.window_id end
+        end
+      end
+    end
+  end
+  if type(listed) == "table" then
+    for _, s in ipairs(listed.sessions or {}) do add_session(s.session_id) end
+  end
+  if ctx and ctx.session_id then add_session(ctx.session_id) end
+  return { sessions = sessions, windows = windows, blocks = blocks, win_labels = win_labels }
+end
+
+local function collect_live_window_info(ctx)
+  local out, seen = {}, {}
+  local listed = rex.call("session.list")
+  local function add_session(sid)
+    if not sid or seen[sid] then return end
+    seen[sid] = true
+    local view = view_or_attach(sid)
+    if not view then return end
+    for _, w in ipairs(view.windows or {}) do
+      local panes = {}
+      for _, layer in ipairs(w.layers or {}) do
+        if layer.kind == "tiled" then
+          for _, blk in ipairs(layer.blocks or {}) do
+            if blk.block_id and blk.creator_name == util.TERMINAL then
+              local res = rex.block.call(util.TERMINAL, "program_resume_records", { session_id = sid, block_id = blk.block_id })
+              local chosen = history.pick_resume(res)
+              local cwd = chosen and chosen.cwd
+              if not cwd then
+                local pwd = rex.block.call(util.TERMINAL, "pwd", { session_id = sid, block_id = blk.block_id })
+                cwd = type(pwd) == "table" and util.file_url_to_path(pwd.pwd) or nil
+              end
+              panes[#panes + 1] = {
+                block_id = blk.block_id,
+                label = blk.label,
+                cwd = cwd,
+                command = chosen and chosen.command or nil,
+              }
+            end
+          end
+        end
+      end
+      out[#out + 1] = { session_id = sid, window_id = w.window_id, label = w.label, panes = panes }
+    end
+  end
+  if type(listed) == "table" then
+    for _, s in ipairs(listed.sessions or {}) do add_session(s.session_id) end
+  end
+  if ctx and ctx.session_id then add_session(ctx.session_id) end
+  return out
+end
+
+local function diff_live(before, after)
+  for sid in pairs(after.sessions) do
+    if not before.sessions[sid] then return { session_id = sid } end
+  end
+  for wid, sid in pairs(after.windows) do
+    if not before.windows[wid] then return { session_id = sid, window_id = wid, label = after.win_labels[wid] } end
+  end
+  for bid, wid in pairs(after.blocks) do
+    if not before.blocks[bid] then return { session_id = after.windows[wid], window_id = wid, block_id = bid, label = after.win_labels[wid] } end
+  end
+  return nil
+end
+
+local LOCK_ACQUIRE = [[
+lock="$1"
+mkdir -p -m 700 "$(dirname "$lock")" 2>/dev/null || true
+i=0
+while ! mkdir "$lock" 2>/dev/null; do
+  if [ -d "$lock" ]; then
+    mt="$(stat -f %m "$lock" 2>/dev/null || echo 0)"
+    now="$(date +%s)"
+    [ $((now - mt)) -ge 15 ] && rmdir "$lock" 2>/dev/null || true
+  fi
+  i=$((i + 1))
+  [ "$i" -ge 15 ] && exit 1
+  sleep 0.1
+done
+]]
+
+local function with_reopen_lock(fn)
+  local lock = history.lock_path()
+  local r = util.exec({ "sh", "-c", LOCK_ACQUIRE, "sh", lock }, { timeout = 5 })
+  local locked = r and r.ok
+  local ok, res = pcall(fn)
+  if locked then util.exec({ "rmdir", lock }, { timeout = 2 }) end
+  if not ok then error(res, 0) end
+  return res
+end
+
+local function focus_existing(ctx, sid, wid)
+  if sid and wid then
+    rex.call("session.focus_window", { session_id = sid, window_id = wid })
+  end
+  if ctx and ctx.client_id and sid then
+    rex.client.queue("session.select", { session_id = sid, window_id = wid })
+  end
+end
+
+local function find_app_client(ctx)
+  local res = rex.call("client.list")
+  if type(res) ~= "table" then return nil end
+  local fallback
+  for _, c in ipairs(res.clients or {}) do
+    if type(c.info) == "table" and c.info.kind == "app" and c.connection_state == "connected" then
+      if ctx and ctx.client_id and c.client_id == ctx.client_id then return c.client_id end
+      if ctx and ctx.session_id then
+        for _, sid in ipairs(c.session_ids or {}) do
+          if sid == ctx.session_id then return c.client_id end
+        end
+      end
+      fallback = fallback or c.client_id
+    end
+  end
+  return fallback
+end
+
+local function try_live_undo(ctx, before)
+  local app_id = find_app_client(ctx)
+  if not app_id then return nil end
+  before = before or snapshot_live(ctx)
+  local _, err = rex.call("client.perform", {
+    client_id = app_id,
+    action = "session.undo_close",
+    timeout_ms = 3000,
+  })
+  if err ~= nil then return nil end
+  local after = snapshot_live(ctx)
+  return diff_live(before, after)
 end
 
 function M.setup()
@@ -360,6 +516,189 @@ function M.setup()
     run = function(ctx)
       util.queue(ctx, "pane.zoom")
       util.queue(ctx, "client.sidebar.toggle")
+    end,
+  }
+
+  util.action{
+    name = "reopen_window",
+    title = "Rexcraft: Reopen Closed Tab",
+    description = "Undo the last close while live (~1 min), or restore a closed tab from guardian history.",
+    category = "Rexcraft",
+    keywords = "reopen undo restore closed tab window pane history recover",
+    args = { index = "number?", label = "string?", list = "boolean?", force = "boolean?" },
+    run = function(ctx, args)
+      args = args or {}
+      if args.list == true then
+        local st = history.read_state()
+        local out = {}
+        for i, e in ipairs(st.entries) do
+          out[i] = {
+            index = i,
+            kind = e.kind,
+            label = e.label,
+            closed_at = e.closed_at,
+            session_id = e.session_id,
+            panes = e.panes,
+          }
+        end
+        return { entries = out, last_reopen = st.last_reopen }
+      end
+
+      local explicit = args.index ~= nil or (args.label ~= nil and args.label ~= "")
+      local force = args.force == true
+
+      local function restore_index(picked_idx)
+        return with_reopen_lock(function()
+          local st = history.read_state()
+          local live = snapshot_live(ctx)
+          local now = os.time()
+
+          if not explicit and not force and picked_idx == nil then
+            local cooldown = util.interactive(ctx) and history.COOLDOWN_USER or history.COOLDOWN_AGENT
+            local recent = history.recent_reopen(st.last_reopen, live.windows, now, cooldown)
+            if recent then
+              focus_existing(ctx, recent.session_id, recent.window_id)
+              return {
+                reopened = "already_open",
+                reason = "recent_reopen",
+                session_id = recent.session_id,
+                window_id = recent.window_id,
+                label = recent.label,
+              }
+            end
+
+            local undone = try_live_undo(ctx, live)
+            if undone then
+              local lw = undone.window_id and { [undone.window_id] = true } or {}
+              local lb = undone.block_id and { [undone.block_id] = true } or {}
+              local pruned = history.prune_live(st.entries, lw, lb)
+              st.entries = pruned
+              st.last_reopen = {
+                at = os.time(),
+                session_id = undone.session_id,
+                window_id = undone.window_id,
+                label = undone.label,
+                source = "undo",
+              }
+              history.write_state(nil, st)
+              return {
+                reopened = "undo",
+                session_id = undone.session_id,
+                window_id = undone.window_id,
+                block_id = undone.block_id,
+                label = undone.label,
+              }
+            end
+          end
+
+          local entries = st.entries
+          if #entries == 0 then
+            error("rexcraft: no recently closed tab to reopen (start guardian to record closed tabs)", 0)
+          end
+
+          local idx = picked_idx
+          if idx == nil then
+            if args.index ~= nil then
+              idx = math.floor(args.index)
+              if idx < 1 or idx > #entries then
+                error("rexcraft: closed tab index " .. tostring(args.index) .. " out of range (1.." .. #entries .. ")", 0)
+              end
+            elseif args.label ~= nil and args.label ~= "" then
+              idx = history.find_index(entries, args.label)
+              if not idx then
+                error("rexcraft: no closed tab matching '" .. tostring(args.label) .. "'", 0)
+              end
+            elseif util.interactive(ctx) and #entries > 1 then
+              return { need_pick = entries }
+            else
+              idx = 1
+            end
+          elseif idx < 1 or idx > #entries then
+            error("rexcraft: closed tab index " .. tostring(idx) .. " out of range (1.." .. #entries .. ")", 0)
+          end
+
+          local entry = entries[idx]
+          local target_sid = ctx.session_id
+          if not target_sid and entry.session_id and live.sessions[entry.session_id] then
+            target_sid = entry.session_id
+          end
+
+          if not force then
+            local dup = history.find_live_duplicate(entry, collect_live_window_info(ctx), target_sid)
+            if dup then
+              focus_existing(ctx, dup.session_id, dup.window_id)
+              st.entries = history.remove_at(entries, idx)
+              st.last_reopen = {
+                at = now,
+                session_id = dup.session_id,
+                window_id = dup.window_id,
+                label = dup.label or entry.label,
+                source = "already_open",
+              }
+              history.write_state(nil, st)
+              return {
+                reopened = "already_open",
+                reason = dup.reason,
+                session_id = dup.session_id,
+                window_id = dup.window_id,
+                block_id = dup.block_id,
+                label = dup.label or entry.label,
+              }
+            end
+          end
+
+          local names = history.collect_commands(entry.layout)
+          local resolved = (#names > 0) and util.resolve_cmds(names) or nil
+          local rex_layout = history.to_rex_layout(entry.layout, resolved)
+          if not rex_layout then
+            error("rexcraft: closed tab snapshot has no restorable panes", 0)
+          end
+
+          local win_args = { window_label = entry.label, focus = true, layout = rex_layout }
+          if target_sid then win_args.session_id = target_sid end
+          local res, err = rex.session.new_window(win_args)
+          if err ~= nil then error("rexcraft: reopen_window failed: " .. tostring(err), 0) end
+
+          st.entries = history.remove_at(entries, idx)
+          st.last_reopen = {
+            at = os.time(),
+            session_id = target_sid or res.session_id,
+            window_id = res.window_id,
+            label = entry.label,
+            source = "history",
+          }
+          history.write_state(nil, st)
+          return {
+            reopened = "history",
+            session_id = target_sid or res.session_id,
+            window_id = res.window_id,
+            block_ids = res.block_ids,
+            label = entry.label,
+          }
+        end)
+      end
+
+      local result = restore_index(nil)
+      if type(result) == "table" and result.need_pick then
+        local entries, items, now = result.need_pick, {}, os.time()
+        for i, e in ipairs(entries) do
+          items[i] = {
+            id = tostring(i),
+            title = e.label or "tab",
+            subtitle = history.format_subtitle(e),
+            icon = "clock",
+            detail = history.format_age(e.closed_at, now),
+          }
+        end
+        local picked = util.ask("pick", {
+          title = "Reopen Closed Tab (" .. #entries .. ")",
+          placeholder = "Filter closed tabs…",
+          items = items,
+        })
+        if picked == nil then return end
+        return restore_index(tonumber(picked))
+      end
+      return result
     end,
   }
 

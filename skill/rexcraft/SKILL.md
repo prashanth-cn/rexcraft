@@ -27,6 +27,7 @@ Agent keys for `agent=` (or `default`, or `self`): `agy`, `agy_plan`, `claude`, 
 | `project_open` | `path?`, `mode?` (`workspace`, `session`, `tab`, `tab_shell`), `agent?` | Open a project from the projects dir |
 | `project_workspace` | `path?` | Open or jump to the workspace of the current repo (git, dev server, agent) |
 | `promote_tab_to_session` | `label?` | Move the active tab, with its processes, to a new session |
+| `reopen_window` | `index?`, `label?`, `list?`, `force?` | Reopen the last closed tab/pane via live Rex undo (~1 min), or restore a closed tab (splits, cwds, resumed agents) from guardian history. Deduplicates against already-open tabs and recent reopens (`reopened: "already_open"`). Pass `list=true --json` to inspect closed tabs |
 | `run_in_split` | `cmd?`, `label?`, `ratio?` | Run a command in a bottom split that stays open |
 | `git_stage_pick` | none | Pick unstaged files and `git add` them |
 | `git_new_branch` | none | Ask for a name, then `git switch -c` |

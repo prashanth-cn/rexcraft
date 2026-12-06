@@ -421,4 +421,134 @@ eq(rules.zoom_match("Tests: unit", { "tests", "check" }), true, "zoom match igno
 eq(rules.zoom_match("my tests", { "tests" }), false, "zoom match is a prefix")
 eq(rules.zoom_match("", { "tests" }), false, "zoom match empty label")
 
+-- closed-window history
+local history = require("rexcraft.history")
+eq(find(base_list, "reopen_window", "alt+cmd+l>r") ~= nil, true, "reopen_window default key")
+eq(history.is_ephemeral_label("rexcraft settings"), true, "ephemeral settings label")
+eq(history.is_ephemeral_label("agy subagent abc123"), true, "ephemeral subagent label")
+eq(history.is_ephemeral_label("agy · demo"), false, "real agent label kept")
+
+local picked_res = history.pick_resume({
+  records = {
+    { chosen = true, trusted = false, command = { "evil" } },
+    { chosen = false, trusted = true, command = { "older" } },
+    { chosen = true, trusted = true, command = { "agy", "--conversation", "111" }, cwd = "/work/demo", program = "agy", env = { SECRET = "nope" } },
+  },
+})
+eq(picked_res.command[1], "agy", "pick_resume chooses trusted+chosen command")
+eq(picked_res.command[3], "111", "pick_resume preserves args")
+eq(picked_res.cwd, "/work/demo", "pick_resume keeps cwd")
+eq(picked_res.env, nil, "pick_resume never copies env")
+eq(history.pick_resume({ records = { { chosen = true, trusted = false, command = { "x" } } } }), nil, "pick_resume rejects untrusted")
+
+local demo_win = {
+  window_id = "window:1",
+  label = "demo",
+  layers = {
+    {
+      kind = "tiled",
+      layout = {
+        split = {
+          direction = "horizontal",
+          ratio = 0.6,
+          before = { block_id = "block:1" },
+          after = { block_id = "block:2" },
+        },
+      },
+      blocks = {
+        { block_id = "block:1", label = "agy · demo", creator_name = util.TERMINAL },
+        { block_id = "block:2", label = "demo@main", creator_name = util.TERMINAL },
+      },
+    },
+  },
+}
+local bstates = {
+  ["block:1"] = { dir = "/work/demo", resume = picked_res },
+  ["block:2"] = { dir = "/work/demo" },
+}
+local snap = history.snapshot_window("session:1", demo_win, bstates, 1000)
+eq(snap.kind, "window", "snapshot kind")
+eq(snap.label, "demo", "snapshot label")
+eq(#snap.panes, 2, "snapshot pane count")
+eq(snap.layout.split.direction, "horizontal", "snapshot split direction")
+eq(snap.layout.split.ratio, 0.6, "snapshot split ratio")
+eq(snap.layout.split.before.block.command[1], "agy", "snapshot preserves resume command")
+eq(snap.layout.split.after.block.command, nil, "snapshot shell pane has no command")
+
+-- ephemeral-only window is skipped
+local eph_win = {
+  window_id = "window:e",
+  label = "rexcraft settings",
+  layers = { { kind = "tiled", layout = { block_id = "block:e" }, blocks = { { block_id = "block:e", label = "rexcraft settings", creator_name = util.TERMINAL } } } },
+}
+eq(history.snapshot_window("session:1", eph_win, { ["block:e"] = { dir = "/tmp" } }, 1000), nil, "ephemeral window not snapshotted")
+
+-- push dedup and max cap, prune_live, find_index, remove_at
+local list = history.push({}, snap, 2)
+local snap2 = history.snapshot_pane("session:1", "block:9", { dir = "/work/api", proc = "nvim", window_id = "window:2" }, "nvim · api", 1060)
+list = history.push(list, snap2, 2)
+eq(#list, 2, "push keeps two")
+eq(list[1].label, "nvim · api", "push prepends newest")
+list = history.push(list, snap, 2)
+eq(#list, 2, "push deduplicates same window_id")
+eq(list[1].window_id, "window:1", "deduped entry moves to front")
+local snap3 = history.snapshot_pane("session:1", "block:10", { dir = "/work/web" }, "web", 1120)
+list = history.push(list, snap3, 2)
+eq(#list, 2, "push enforces cap")
+eq(history.find_index(list, "DEMO"), 2, "find_index matches case-insensitively")
+eq(history.find_index(list, "missing"), nil, "find_index returns nil on miss")
+local pruned, changed, restored = history.prune_live(list, { ["window:1"] = true }, {})
+eq(changed, true, "prune_live flags removal")
+eq(#pruned, 1, "prune_live drops restored window")
+eq(restored.window_id, "window:1", "prune_live returns restored entry")
+eq(#history.remove_at(list, 1), 1, "remove_at drops chosen entry")
+
+-- double-open guards: recent_reopen & find_live_duplicate
+local lr = { at = 2000, session_id = "session:1", window_id = "window:live", label = "demo" }
+eq(history.recent_reopen(lr, { ["window:live"] = "session:1" }, 2005, 10) ~= nil, true, "recent_reopen hits within cooldown while live")
+eq(history.recent_reopen(lr, {}, 2005, 10), nil, "recent_reopen clears if window closed again")
+eq(history.recent_reopen(lr, { ["window:live"] = "session:1" }, 2015, 10), nil, "recent_reopen expires after cooldown")
+
+eq(history.cmd_key({ "/opt/bin/agy", "--conversation", "111" }, "/x"), history.cmd_key({ "agy", "--conversation", "111" }, "/y"), "cmd_key normalizes exe path for session commands")
+eq(history.cmd_key({ "lazygit" }, "/a") ~= history.cmd_key({ "lazygit" }, "/b"), true, "cmd_key scopes bare commands by cwd")
+
+local live_same_cmd = {
+  { session_id = "session:2", window_id = "window:99", label = "other", panes = { { block_id = "block:99", cwd = "/work/demo", command = { "/usr/local/bin/agy", "--conversation", "111" } } } },
+}
+local d_cmd = history.find_live_duplicate(snap, live_same_cmd, "session:1")
+eq(d_cmd ~= nil and d_cmd.reason, "same_command", "find_live_duplicate catches already-running conversation")
+eq(d_cmd.window_id, "window:99", "find_live_duplicate returns live window_id")
+
+local shell_snap = history.snapshot_window("session:1", {
+  window_id = "window:s1",
+  label = "api",
+  layers = { { kind = "tiled", layout = { block_id = "block:s1" }, blocks = { { block_id = "block:s1", label = "api", creator_name = util.TERMINAL } } } },
+}, { ["block:s1"] = { dir = "/work/api" } }, 1000)
+local live_same_tab = {
+  { session_id = "session:1", window_id = "window:s2", label = "api", panes = { { block_id = "block:s2", cwd = "/work/api" } } },
+}
+local d_tab = history.find_live_duplicate(shell_snap, live_same_tab, "session:1")
+eq(d_tab ~= nil and d_tab.reason, "same_tab", "find_live_duplicate catches identical open tab")
+eq(history.find_live_duplicate(shell_snap, live_same_tab, "session:other"), nil, "same_tab is scoped to target session")
+
+-- command resolution & layout rebuild
+eq(table.concat(history.collect_commands(snap.layout), ","), "agy", "collect_commands finds bare executables")
+local rex_lay = history.to_rex_layout(snap.layout, { agy = "/opt/bin/agy" })
+eq(rex_lay.split.direction, "horizontal", "rebuilt layout direction")
+eq(rex_lay.split.before.block.options.command[1], "/opt/bin/agy", "rebuilt layout resolves command path")
+eq(rex_lay.split.after.block.options.cwd, "/work/demo", "rebuilt layout keeps shell cwd")
+eq(history.format_age(1000, 1045), "45s ago", "format_age seconds")
+eq(history.format_age(1000, 1180), "3m ago", "format_age minutes")
+eq(history.format_age(1000, 8200), "2h ago", "format_age hours")
+eq(history.format_subtitle(snap):find("2 panes", 1, true) ~= nil, true, "format_subtitle counts panes")
+
+-- state read/write roundtrip (entries + last_reopen)
+local hpath = os.tmpname()
+eq(history.write_state(hpath, { entries = list, last_reopen = lr }, rex.json.encode), true, "history write_state ok")
+local loaded_st = history.read_state(hpath, rex.json.decode)
+eq(#loaded_st.entries, 2, "history read_state roundtrip count")
+eq(loaded_st.entries[2].window_id, "window:1", "history read_state roundtrip entry")
+eq(loaded_st.last_reopen.window_id, "window:live", "history read_state preserves last_reopen")
+os.remove(hpath)
+
 print("unit: " .. n .. " passed")

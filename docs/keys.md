@@ -44,6 +44,7 @@ Press a leader key twice to send it to the pane. To change, move or add keys, se
 | `⌥⌘l g` | Floating lazygit | Lazygit overlay in the current repo |
 | `⌥⌘l s` | Floating shell | Scratch shell overlay in this directory |
 | `⌥⌘l p` | Promote tab to session… | Move this tab and its processes to a new session |
+| `⌥⌘l r` | Reopen closed tab | Undo the last close, or restore from history |
 | `⌥⌘l u` | Mark tab unread | Flag the current tab as unread |
 | `⌥⌘l q` | Mute tab | Silence notifications from the current tab |
 | `⌥⌘l n` | Move tab to next session | Send this tab to the next session |
