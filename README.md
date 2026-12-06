@@ -4,6 +4,12 @@
 
 Key bindings and commands for [Rex Terminal](https://www.superlogical.com/rex). Open your coding agents in splits, floating panes, worker tabs, worktrees or on remote hosts, and keep them side by side while they work.
 
+![Command launcher over a tiled Rexcraft workspace](assets/screenshot-launcher.png)
+
+| Floating `lazygit` (`⌥⌘g`) | Settings float (`⌥⌘l ,`) |
+| --- | --- |
+| ![Floating lazygit overlay](assets/screenshot-float.png) | ![Rexcraft settings float](assets/screenshot-settings.png) |
+
 ## What you get
 
 - Open any agent beside you with one key: Claude Code, agy, Codex, OpenCode, pi, oh-my-pi, Copilot CLI or Droid.
