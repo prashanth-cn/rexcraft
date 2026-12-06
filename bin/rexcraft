@@ -1,0 +1,244 @@
+#!/usr/bin/env bash
+# rexcraft settings [list | get <key> | set <key> <value> | reset <key>|--all] — runtime toggles in the managed block of config.lua
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=../scripts/lib.sh
+. "$ROOT/scripts/lib.sh"
+
+B_BEGIN="-- >>> rexcraft settings >>>"
+B_END="-- <<< rexcraft settings <<<"
+CFG="$(cfg_file)"
+REX="$(find_rex)" || exit 1
+
+usage() {
+  cat >&2 <<'USAGE'
+usage: rexcraft settings                 open the settings screen (a plain list without a terminal)
+       rexcraft settings list            key, value, default, values, title (a * marks a value you set)
+       rexcraft settings get <key>
+       rexcraft settings set <key> <value>
+       rexcraft settings reset <key>|--all
+USAGE
+}
+
+die() { echo "rexcraft: $*" >&2; exit "${2:-1}"; }
+
+load_schema() {
+  local err
+  err="$(mktemp)"
+  if ! SCHEMA="$("$REX" do "$ROOT/scripts/cfg.lua" schema=1 config="$CFG" 2>"$err")" || ! printf '%s' "$SCHEMA" | jq -e '.rows' >/dev/null 2>&1; then
+    cat "$err" >&2
+    rm -f "$err"
+    return 1
+  fi
+  rm -f "$err"
+}
+
+# jq prelude: display of a value, and the set map as an object
+JQ_DEF='def disp: if type=="boolean" then (if . then "on" else "off" end) else tostring end;
+  def smap: (.settings // {}) | if type=="array" then {} else . end;'
+
+cmd_list() {
+  printf '%s' "$SCHEMA" | jq -r "$JQ_DEF"'
+    smap as $s | .rows[] | .key as $k | [ $k, ((.value | disp) + (if $s | has($k) then "*" else "" end)), (.default | disp), ([.values[] | disp] | join(",")), .title ] | @tsv'
+}
+
+row_of() { printf '%s' "$SCHEMA" | jq -c --arg k "$1" '.rows[] | select(.key == $k)'; }
+
+parse_value() { # key raw: print the JSON value, or nothing
+  printf '%s' "$SCHEMA" | jq -c --arg k "$1" --arg v "$2" '
+    .rows[] | select(.key == $k) | .values as $vs |
+    if ($vs[0] | type) == "boolean" then
+      ($v | ascii_downcase) as $l |
+      if ($l | IN("on", "true", "yes", "1")) then true elif ($l | IN("off", "false", "no", "0")) then false else empty end
+    else first($vs[] | select(tostring == $v)) end'
+}
+
+# write_map <json map> <changed key>: store the map in the block, validate, apply
+write_map() {
+  local map="$1" key="$2" body entries prev="$CFG.rexcraft-prev" msg="" rc=0 conf
+  [ -f "$CFG" ] || cfg_template "$CFG"
+  cp -p "$CFG" "$prev"
+  if [ "$map" = "{}" ]; then
+    block_remove "$CFG" "$B_BEGIN" "$B_END" || rc=1
+  else
+    entries="$(printf '%s' "$map" | jq -r 'to_entries | sort_by(.key)[] | "  [\(.key | tojson)] = \(.value | tojson),"')"
+    body="-- Written by \`rexcraft settings\`; these lines win over the rest of this file.
+cfg.settings = {
+$entries
+}"
+    msg="$(block_write_before "$CFG" "$B_BEGIN" "$B_END" "$body" "return cfg" 2>&1)" || rc=1
+  fi
+  if [ "$rc" = 0 ]; then
+    msg="$("$REX" do "$ROOT/scripts/cfg.lua" get=default_agent config="$CFG" 2>&1 >/dev/null)" || rc=1
+  fi
+  conf="$(rex_conf_dir)/init.lua"
+  if [ "$rc" = 0 ] && [ -f "$conf" ]; then
+    msg="$("$REX" config check "$conf" 2>&1 >/dev/null)" || rc=1
+  fi
+  if [ "$rc" != 0 ]; then
+    mv -f "$prev" "$CFG"
+    die "not saved: $(printf '%s\n' "$msg" | sed -n 1p)"
+  fi
+  rm -f "$prev"
+  apply "$key"
+}
+
+apply() { # key, or --all
+  [ "${REXCRAFT_NO_RELOAD:-}" = 1 ] && return 0
+  "$REX" config reload >/dev/null 2>&1 || echo "warn: rex config reload failed" >&2
+  "$ROOT/bin/rexcraft-cfg" --refresh
+  case "$1" in
+    agents.*.panes|--all)
+      [ -f "$ROOT/scripts/integrations.sh" ] && bash "$ROOT/scripts/integrations.sh" sync ;;
+  esac
+  case "$1" in
+    guardian.*|--all)
+      if bash "$ROOT/scripts/guardian-ctl.sh" status >/dev/null 2>&1; then bash "$ROOT/scripts/guardian-ctl.sh" restart >/dev/null 2>&1; fi ;;
+  esac
+  case "$1" in shell.*|--all) echo "applies to new shells" ;; esac
+  return 0
+}
+
+# new_map <key> <json value|"">: the settings map without unknown keys, with the key set or removed
+new_map() {
+  local k
+  for k in $(printf '%s' "$SCHEMA" | jq -r "$JQ_DEF"' [.rows[].key] as $known | smap | keys[] | select(IN($known[]) | not)'); do
+    echo "rexcraft: dropped unknown setting $k" >&2
+  done
+  printf '%s' "$SCHEMA" | jq -c --arg k "$1" --arg v "$2" "$JQ_DEF"'
+    [.rows[].key] as $known
+    | (smap | with_entries(select(.key | IN($known[])))) as $m
+    | (.rows[] | select(.key == $k)) as $r
+    | if $v == "" then $m | del(.[$k])
+      else ($v | fromjson) as $nv | if $nv == $r.default then $m | del(.[$k]) else $m + {($k): $nv} end end'
+}
+
+# do_set <key> <raw value> / do_reset <key>|--all: validate, write, apply, print "saved ..."; die on error
+do_set() {
+  local row nv vals
+  row="$(row_of "$1")"
+  [ -n "$row" ] || die "unknown setting $1" 2
+  nv="$(parse_value "$1" "$2")"
+  if [ -z "$nv" ]; then
+    vals="$(printf '%s' "$row" | jq -r "$JQ_DEF"' [.values[] | disp] | join(", ")')"
+    die "$1 must be one of: $vals" 2
+  fi
+  write_map "$(new_map "$1" "$nv")" "$1"
+  echo "saved $1 = $(printf '%s' "$nv" | jq -r "$JQ_DEF"' disp')"
+}
+
+do_reset() {
+  if [ "$1" = "--all" ]; then
+    [ -f "$CFG" ] && write_map "{}" --all
+    echo "saved all settings = default"
+  else
+    [ -n "$(row_of "$1")" ] || die "unknown setting $1" 2
+    write_map "$(new_map "$1" "")" "$1"
+    echo "saved $1 = default"
+  fi
+}
+
+# step_value <key> <+1|-1>: the next or previous allowed value of a row, as text
+step_value() {
+  printf '%s' "$SCHEMA" | jq -r "$JQ_DEF"' .rows[] | select(.key == $ARGS.positional[0]) | . as $r
+    | ([.values | to_entries[] | select(.value == $r.value) | .key] | first // 0) as $i
+    | (.values | length) as $n
+    | .values[(($i + ($ARGS.positional[1] | tonumber)) % $n + $n) % $n] | disp' --args "$1" "$2"
+}
+
+# tui_frame <cursor> <status>: print one screen
+tui_frame() {
+  local cur="$1" status="$2" rows
+  read -r rows _ < <(stty size 2>/dev/null)
+  [ "${rows:-0}" -ge 5 ] 2>/dev/null || rows=24
+  printf '\033[H\033[2J'
+  printf '%s\n' "rexcraft settings   ↑↓ move  space/→ next  ← previous  r default  q quit"
+  printf '%s' "$SCHEMA" | jq -r "$JQ_DEF"' smap as $s | .rows | to_entries as $e
+    | $e[] | .value.key as $k | (if .key == 0 or $e[.key - 1].value.group != .value.group then "H\t\(.value.group)" else empty end),
+      "R\t\(.key)\t\(.value.title)\t\(.value.value | disp)\(if $s | has($k) then "*" else "" end)"' |
+    awk -F'\t' -v cur="$cur" -v max=$((rows - 3)) '
+      { line[++n] = $0; if ($1 == "R" && $2 == cur) at = n }
+      END {
+        start = 1
+        if (at > max) start = at - max + 1
+        if (start > 1 && line[start] ~ /^R/ && line[start - 1] ~ /^H/ && at < start + max - 1) start--
+        for (i = start; i < start + max && i <= n; i++) {
+          split(line[i], f, "\t")
+          if (f[1] == "H") printf "%s\n", f[2]
+          else printf "%s%-44s %s\n", (f[2] == cur ? "> " : "  "), f[3], f[4]
+        }
+      }'
+  printf '\033[%s;1H%s' "$rows" "$status"
+}
+
+cmd_tui() {
+  local n cur=0 status="" k r key out rc esc_t=1 keys
+  trap 'stty sane; printf "\033[?25h"' EXIT
+  printf '\033[?25l'
+  read -rsn1 -t 0.05 <<<x 2>/dev/null && esc_t=0.05
+  n="$(printf '%s' "$SCHEMA" | jq '.rows | length')"
+  [ "$n" -gt 0 ] || die "no settings"
+  while :; do
+    tui_frame "$cur" "$status"
+    IFS= read -rsn1 k || break
+    if [ "$k" = $'\033' ]; then
+      r=""
+      read -rsn2 -t "$esc_t" r
+      case "$r" in
+        "[A") k=up ;; "[B") k=down ;; "[C") k=next ;; "[D") k=prev ;;
+        *) break ;;
+      esac
+    else
+      case "$k" in
+        k) k=up ;; j) k=down ;; " " | "") k=next ;; l) k=next ;; h) k=prev ;; r) k=reset ;; q) break ;; *) k="" ;;
+      esac
+    fi
+    key="$(printf '%s' "$SCHEMA" | jq -r --argjson i "$cur" '.rows[$i].key')"
+    case "$k" in
+      up) cur=$(( (cur + n - 1) % n )) ;;
+      down) cur=$(( (cur + 1) % n )) ;;
+      next | prev)
+        keys=1; [ "$k" = prev ] && keys=-1
+        out="$(do_set "$key" "$(step_value "$key" "$keys")" 2>&1)"; rc=$?
+        status="$(printf '%s\n' "$out" | tail -n 1)"
+        [ "$rc" = 0 ] || status="error: $status" ;;
+      reset)
+        out="$(do_reset "$key" 2>&1)"; rc=$?
+        status="$(printf '%s\n' "$out" | tail -n 1)"
+        [ "$rc" = 0 ] || status="error: $status" ;;
+    esac
+    [ -n "$k" ] && [ "$k" != up ] && [ "$k" != down ] && { load_schema >/dev/null 2>&1 || status="error: could not reload the settings"; }
+  done
+}
+
+cmd_settings() {
+  local sub="${1:-}"
+  [ $# -gt 0 ] && shift
+  case "$sub" in
+    "")
+      load_schema || exit 1
+      if [ -t 0 ] && [ -t 1 ]; then cmd_tui; else cmd_list; fi ;;
+    list) load_schema || exit 1; cmd_list ;;
+    get)
+      [ $# -eq 1 ] || { usage; exit 2; }
+      load_schema || exit 1
+      [ -n "$(row_of "$1")" ] || die "unknown setting $1" 2
+      row_of "$1" | jq -r "$JQ_DEF"' .value | disp' ;;
+    set)
+      [ $# -eq 2 ] || { usage; exit 2; }
+      load_schema || exit 1
+      do_set "$1" "$2" ;;
+    reset)
+      [ $# -eq 1 ] || { usage; exit 2; }
+      load_schema || exit 1
+      do_reset "$1" ;;
+    *) usage; exit 2 ;;
+  esac
+}
+
+case "${1:-}" in
+  settings) shift; cmd_settings "$@" ;;
+  help|-h|--help|"") usage ;;
+  *) usage; exit 2 ;;
+esac

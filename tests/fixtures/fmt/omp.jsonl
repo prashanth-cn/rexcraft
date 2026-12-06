@@ -1,0 +1,9 @@
+{"type":"session","version":3,"id":"dddddddd-0000-4000-8000-000000000001","parentSession":"/synthetic/root.jsonl"}
+{"type":"model_change","model":"synthetic"}
+{"type":"message","message":{"role":"user","content":[{"type":"text","text":"hidden user text"}]}}
+{"type":"message","message":{"role":"assistant","stopReason":"toolUse","content":[{"type":"thinking","thinking":"hidden"},{"type":"text","text":"Listing\nthe files"},{"type":"toolCall","name":"bash","arguments":{"command":"ls -la","cwd":"/x"}}]}}
+{"type":"message","message":{"role":"toolResult","toolName":"bash","isError":false,"content":[{"type":"text","text":"hidden output"}]}}
+{"type":"message","message":{"role":"toolResult","toolName":"bash","isError":true,"content":[{"type":"text","text":"hidden error"}]}}
+{"type":"custom","customType":"other"}
+{"type":"message","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"All done"}]}}
+{"type":"custom","customType":"session_exit"}

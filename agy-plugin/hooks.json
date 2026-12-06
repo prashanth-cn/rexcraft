@@ -1,0 +1,19 @@
+{
+  "rexcraft-rex-bridge": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "./scripts/rex-bridge.sh session-start",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "./scripts/rex-bridge.sh pre-invocation",
+        "timeout": 3
+      }
+    ]
+  }
+}

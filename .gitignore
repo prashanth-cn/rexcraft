@@ -1,0 +1,10 @@
+.DS_Store
+*.bak
+*.log
+.cache/
+tasks/
+.worktrees/
+.claude/
+*.local.lua
+.env*
+.hygiene.local

@@ -1,0 +1,6 @@
+{
+  "name": "rexcraft-panes",
+  "version": "1.0.0",
+  "author": { "name": "prashanth-cn" },
+  "description": "Watch-only Rex panes for Claude Code subagents; opt in with subagents.watch in the rexcraft config."
+}

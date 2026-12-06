@@ -1,0 +1,7 @@
+{"type":"SYSTEM_MESSAGE","status":"DONE","content":"injected system text"}
+{"type":"USER_INPUT","status":"DONE","content":"user words"}
+{"type":"PLANNER_RESPONSE","status":"DONE","content":"Checking <system-reminder>hidden\nnote</system-reminder>files","tool_calls":[{"name":"run_command","args":{"CommandLine":"ls   -la"}}]}
+{"type":"GENERIC","status":"RUNNING","content":"working"}
+{"type":"GENERIC","status":"DONE","content":"output"}
+{"type":"GENERIC","status":"ERROR","content":"boom"}
+{"type":"PLANNER_RESPONSE","status":"DONE","content":"All done"}

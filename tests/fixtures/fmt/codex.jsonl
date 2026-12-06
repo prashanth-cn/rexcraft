@@ -1,0 +1,12 @@
+{"type":"session_meta","payload":{"id":"cccccccc-0000-4000-8000-000000000001","parent_thread_id":"cccccccc-0000-4000-8000-000000000000","thread_source":"subagent","agent_nickname":"Nick"}}
+{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"hidden developer text"}]}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"user words"}]}}
+{"type":"event_msg","payload":{"type":"task_started"}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Listing\n the   files"}]}}
+{"type":"response_item","payload":{"type":"reasoning","summary":[]}}
+{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec_command","input":"ls   -la\nsecond line"}}
+{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","command":["bash","-lc","ls   -la"]}}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","output":"out"}}
+{"type":"event_msg","payload":{"type":"token_count"}}
+not json
+{"type":"event_msg","payload":{"type":"task_complete"}}

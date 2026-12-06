@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# rexcraft-tail <log> <close_after> <done-file> [<format> <pid>] — follow a subagent log in a Rex pane, then close it
+#   format: <log> is a transcript (JSONL) formatted live by bin/fmt/<format>.jq; ends when it stops growing
+#   after a finished step (REXCRAFT_IDLE seconds, default 30; 5 after a final answer) or when <pid> exits
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+src="${1:-}" close="${2:-30}" donef="${3:-}" format="${4:-}" ppid="${5:-}"
+fmt="$ROOT/bin/fmt/$format"
+[ -n "$format" ] && [ -f "$fmt.jq" ] && [ -f "$fmt-state.jq" ] || format=""
+case "$close" in ''|*[!0-9]*) close=30 ;; esac
+long="${REXCRAFT_IDLE:-30}"; short=$((long < 5 ? long : 5))
+
+osc() { { printf '\033]7501;state=%s:app=subagent\033\\' "$1" > /dev/tty; } 2>/dev/null; return 0; }
+mtime() { stat -f %m "$1" 2>/dev/null || stat -c %Y "$1" 2>/dev/null || echo 0; }
+
+# true when the last record is finished and the file has been idle long enough
+idle() {
+  local age fin
+  age=$(( $(date +%s) - $(mtime "$src") ))
+  [ "$age" -ge "$short" ] || return 1
+  fin="$(tail -n 1 "$src" | jq -r -f "$fmt-state.jq" 2>/dev/null)"
+  case "$fin" in
+    final) return 0 ;;
+    step) [ "$age" -ge "$long" ] ;;
+    *) return 1 ;;
+  esac
+}
+
+i=0
+while [ ! -e "$src" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+if [ ! -e "$src" ]; then
+  echo "transcript unavailable"
+  osc error
+  sleep "$close"
+  exit 0
+fi
+
+osc working
+if [ -n "$format" ]; then
+  tail -n +1 -F "$src" > >(jq --unbuffered -R -r -f "$fmt.jq") &
+else
+  tail -n +1 -F "$src" &
+fi
+tp=$!
+trap 'kill "$tp" 2>/dev/null' EXIT
+while [ ! -e "$donef" ]; do
+  sleep 0.5
+  [ -n "$format" ] || continue
+  [ -n "$ppid" ] && ! kill -0 "$ppid" 2>/dev/null && break
+  idle && break
+done
+sleep 1
+kill "$tp" 2>/dev/null
+{ wait "$tp"; } 2>/dev/null
+if [ -n "$format" ]; then sleep 0.3; echo "── done ──"; fi
+osc done
+sleep "$close"

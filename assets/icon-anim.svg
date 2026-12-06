@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <g id="pane-back-left">
+    <animateTransform attributeName="transform" type="translate" values="0,0; 0,-6; 0,0" dur="4.0s" begin="0s" repeatCount="indefinite" calcMode="spline" keyTimes="0; 0.5; 1" keySplines="0.45 0 0.55 1; 0.45 0 0.55 1"/>
+    <polygon points="239.40,39.50 157.36,86.63 157.36,195.68 239.40,148.55" fill="#1B2638"/>
+    <polygon points="228.88,59.71 168.00,94.86 168.00,176.03 228.88,140.88" fill="#1B2638"/>
+    <polygon points="219.47,87.51 177.13,111.96 177.13,142.96 219.47,118.51" fill="#5EEAD4"/>
+    <polygon points="131.47,71.46 157.76,86.63 157.76,195.68 131.47,180.50" fill="#3E526E"/>
+    <polygon points="213.10,24.72 239.40,39.90 157.76,87.03 131.47,71.86" fill="#6E84A3"/>
+  </g>
+  <g id="pane-back-right">
+    <animateTransform attributeName="transform" type="translate" values="0,0; 0,-6; 0,0" dur="4.0s" begin="-1.0s" repeatCount="indefinite" calcMode="spline" keyTimes="0; 0.5; 1" keySplines="0.45 0 0.55 1; 0.45 0 0.55 1"/>
+    <polygon points="405.44,90.63 378.75,105.81 378.75,221.25 405.44,206.07" fill="#1B2638"/>
+    <polygon points="262.92,38.70 379.15,105.81 379.15,221.25 262.92,154.14" fill="#3E526E"/>
+    <polygon points="273.99,59.23 368.08,113.56 368.08,201.12 273.99,146.79" fill="#1B2638"/>
+    <polygon points="284.23,80.16 340.41,112.60 340.41,135.93 284.23,103.49" fill="#FF6B42"/>
+    <polygon points="284.23,117.55 356.18,159.09 356.18,180.19 284.23,138.64" fill="#FFF7ED"/>
+    <polygon points="289.21,23.92 405.44,91.03 379.15,106.21 262.92,39.10" fill="#6E84A3"/>
+  </g>
+  <g id="pane-left">
+    <animateTransform attributeName="transform" type="translate" values="0,0; 0,-5; 0,0" dur="4.0s" begin="-2.0s" repeatCount="indefinite" calcMode="spline" keyTimes="0; 0.5; 1" keySplines="0.45 0 0.55 1; 0.45 0 0.55 1"/>
+    <polygon points="138.38,142.56 43.89,196.88 43.89,341.08 138.38,286.76" fill="#1B2638"/>
+    <polygon points="128.14,162.61 54.53,205.11 54.53,321.43 128.14,278.93" fill="#1B2638"/>
+    <polygon points="119.01,186.10 69.20,214.86 69.20,238.18 119.01,209.42" fill="#FF6B42"/>
+    <polygon points="119.01,234.99 63.66,266.94 63.66,291.55 119.01,259.60" fill="#5EEAD4"/>
+    <polygon points="18.00,181.70 44.29,196.88 44.29,341.08 18.00,325.90" fill="#3E526E"/>
+    <polygon points="112.09,127.78 138.38,142.96 44.29,197.28 18.00,182.10" fill="#6E84A3"/>
+  </g>
+  <g id="pane-right">
+    <animateTransform attributeName="transform" type="translate" values="0,0; 0,-5; 0,0" dur="4.0s" begin="-3.0s" repeatCount="indefinite" calcMode="spline" keyTimes="0; 0.5; 1" keySplines="0.45 0 0.55 1; 0.45 0 0.55 1"/>
+    <polygon points="494.00,184.90 467.31,200.08 467.31,342.68 494.00,327.50" fill="#1B2638"/>
+    <polygon points="397.14,159.33 467.71,200.08 467.71,342.68 397.14,301.94" fill="#3E526E"/>
+    <polygon points="407.66,179.23 457.47,207.99 457.47,323.03 407.66,294.27" fill="#1B2638"/>
+    <polygon points="416.51,203.51 449.17,222.37 449.17,247.93 416.51,229.08" fill="#5EEAD4"/>
+    <polygon points="416.51,251.45 444.74,267.74 444.74,294.27 416.51,277.97" fill="#FF6B42"/>
+    <polygon points="423.43,144.55 494.00,185.30 467.71,200.48 397.14,159.73" fill="#6E84A3"/>
+  </g>
+  <g id="rex-commander">
+    <polygon points="381.92,363.05 248.68,439.74 248.68,480.09 381.92,403.40" fill="#1B2638"/>
+    <polygon points="116.24,363.05 249.08,439.74 249.08,480.09 116.24,403.40" fill="#3E526E"/>
+    <polygon points="249.08,286.76 381.92,363.45 249.08,440.14 116.24,363.45" fill="#6E84A3"/>
+    <polygon points="304.43,313.52 234.84,353.46 234.84,387.42 304.43,347.47" fill="#0D7370"/>
+    <polygon points="166.06,313.52 235.24,353.46 235.24,387.42 166.06,347.47" fill="#14B8A6"/>
+    <polygon points="235.24,273.98 304.43,313.92 235.24,353.86 166.06,313.92" fill="#5EEAD4"/>
+    <polygon points="330.72,207.27 237.61,260.79 237.61,368.24 330.72,314.72" fill="#0D7370"/>
+    <polygon points="145.30,207.27 238.01,260.79 238.01,368.24 145.30,314.72" fill="#14B8A6"/>
+    <polygon points="188.20,251.61 220.58,270.30 220.58,316.00 188.20,297.30" fill="#1B2638"/>
+    <polygon points="238.01,154.14 330.72,207.67 238.01,261.19 145.30,207.67" fill="#5EEAD4"/>
+    <polygon points="365.31,339.08 292.96,380.63 292.96,404.99 365.31,363.45" fill="#0D7370"/>
+    <polygon points="233.86,346.27 293.36,380.63 293.36,404.99 233.86,370.64" fill="#14B8A6"/>
+    <polygon points="305.81,305.13 365.31,339.48 293.36,381.03 233.86,346.67" fill="#5EEAD4"/>
+    <polygon points="368.08,303.93 350.52,313.84 350.52,334.69 368.08,324.78" fill="#6E84A3"/>
+    <polygon points="332.93,303.45 350.92,313.84 350.92,334.69 332.93,324.31" fill="#FFF7ED"/>
+    <polygon points="350.09,293.95 368.08,304.33 350.92,314.24 332.93,303.85" fill="#FFF7ED"/>
+    <polygon points="352.86,307.93 291.58,343.08 291.58,373.84 352.86,338.69" fill="#1B2638"/>
+    <polygon points="239.40,312.72 291.98,343.08 291.98,373.84 239.40,343.48" fill="#1B2638"/>
+    <polygon points="300.28,277.97 352.86,308.33 291.98,343.48 239.40,313.12" fill="#1B2638"/>
+    <polygon points="297.23,336.53 278.85,346.91 278.85,367.76 297.23,357.38" fill="#6E84A3"/>
+    <polygon points="258.21,334.77 279.25,346.91 279.25,367.76 258.21,355.62" fill="#FFF7ED"/>
+    <polygon points="276.20,324.78 297.23,336.93 279.25,347.31 258.21,335.17" fill="#FFF7ED"/>
+    <polygon points="381.37,255.68 299.33,302.81 299.33,359.14 381.37,312.00" fill="#0D7370"/>
+    <polygon points="370.30,274.93 354.24,284.20 354.24,300.50 370.30,291.23" fill="#1B2638"/>
+    <polygon points="326.57,300.18 310.52,309.45 310.52,325.74 326.57,316.48" fill="#1B2638"/>
+    <polygon points="243.55,270.38 299.73,302.81 299.73,359.14 243.55,326.70" fill="#14B8A6"/>
+    <polygon points="325.19,223.64 381.37,256.08 299.73,303.21 243.55,270.78" fill="#5EEAD4"/>
+  </g>
+  <g id="pane-float">
+    <animateTransform attributeName="transform" type="translate" values="0,0; 0,-7; 0,0" dur="3.6s" begin="-0.6s" repeatCount="indefinite" calcMode="spline" keyTimes="0; 0.5; 1" keySplines="0.45 0 0.55 1; 0.45 0 0.55 1"/>
+    <polygon points="343.17,414.18 295.73,441.34 295.73,488.08 343.17,460.92" fill="#1B2638"/>
+    <polygon points="243.55,410.98 296.13,441.34 296.13,488.08 243.55,457.72" fill="#3E526E"/>
+    <polygon points="251.02,423.69 288.66,445.42 288.66,474.82 251.02,453.09" fill="#1B2638"/>
+    <polygon points="258.77,436.47 280.91,449.25 280.91,461.40 258.77,448.61" fill="#FFF7ED"/>
+    <polygon points="290.59,384.22 343.17,414.58 296.13,441.74 243.55,411.38" fill="#FF6B42"/>
+  </g>
+</svg>

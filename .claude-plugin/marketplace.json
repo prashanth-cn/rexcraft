@@ -1,0 +1,5 @@
+{
+  "name": "rexcraft",
+  "owner": { "name": "prashanth-cn" },
+  "plugins": [{ "name": "rexcraft-panes", "source": "./claude-mod" }]
+}

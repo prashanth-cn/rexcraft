@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# rexcraft-watch <agent> <root-id> <agent-pid> [<root-transcript>] — open watch panes for the subagent transcripts of one
+# session (codex: rollout files whose parent is the session; omp: files in the folder beside the root session file);
+# runs until the agent exits; quiet, always exits 0
+set -u
+ROOT="${REXCRAFT_DIR:-$(cd -P "$(dirname "$0")/.." && pwd -P)}"
+agent="${1:-}" root="${2:-}" pid="${3:-}" tr="${4:-}"
+case "$agent" in codex|omp) ;; *) exit 0 ;; esac
+case "$pid" in ''|*[!0-9]*) exit 0 ;; esac
+printf '%s' "$root" | grep -Eq '^[A-Za-z0-9._-]{1,128}$' || exit 0
+PANE="${REXCRAFT_PANE:-$ROOT/bin/rexcraft-pane}"
+STATE="${TMPDIR:-/tmp}/rexcraft-panes-$(id -u)"
+STATE="${STATE//\/\///}"
+mkdir -p "$STATE" 2>/dev/null && chmod 700 "$STATE" 2>/dev/null || exit 0
+
+key="$agent-$root"
+pidfile="$STATE/watch-$key.pid"
+stamp="$STATE/watch-$key.stamp"
+seen="$STATE/watch-$key.seen"
+other="$(cat "$pidfile" 2>/dev/null)"
+[ -n "$other" ] && kill -0 "$other" 2>/dev/null && exit 0
+echo $$ > "$pidfile"
+trap '[ "$(cat "$pidfile" 2>/dev/null)" = "$$" ] && rm -f "$pidfile"' EXIT
+: > "$seen"
+touch "$stamp"
+[ -f "$tr" ] && [ "$tr" -nt "$stamp" ] && touch -r "$tr" "$stamp"
+known=" $root "
+
+# rollouts newer than the stamp whose parent is a known session get a pane; repeat until nothing new is found
+discover_codex() {
+  local base="${CODEX_HOME:-$HOME/.codex}/sessions" d f row id parent nick name changed=1 later
+  while [ "$changed" = 1 ]; do
+    changed=0
+    later=()
+    for d in "$base/$(date +%Y/%m/%d)" "$base/$(date -v-1d +%Y/%m/%d)"; do
+      [ -d "$d" ] || continue
+      while IFS= read -r f; do
+        grep -qxF -- "$f" "$seen" && continue
+        row="$(head -n 1 "$f" 2>/dev/null | jq -r '.payload | [.id, .parent_thread_id // "", .agent_nickname // "", (.agent_path // "" | split("/") | last // "")] | join("\u001f")' 2>/dev/null)"
+        [ -n "$row" ] || continue
+        IFS=$'\037' read -r id parent nick name <<< "$row"
+        [ -n "$id" ] || { echo "$f" >> "$seen"; continue; }
+        case "$known" in
+          *" $parent "*)
+            known="$known$id "
+            echo "$f" >> "$seen"
+            "$PANE" open codex "$id" "codex ${nick:-subagent}${name:+: $name}" "$f" "$pid" codex >/dev/null 2>&1
+            changed=1 ;;
+          *) later+=("$f") ;;
+        esac
+      done < <(find "$d" -maxdepth 1 -name 'rollout-*.jsonl' -newer "$stamp" 2>/dev/null)
+    done
+  done
+  for f in "${later[@]+"${later[@]}"}"; do echo "$f" >> "$seen"; done
+}
+
+# omp children are <root session file minus .jsonl>/<Task>.jsonl; each new file is one pane
+discover_omp() {
+  local dir="${tr%.jsonl}" f name
+  [ -n "$tr" ] && [ -d "$dir" ] || return 0
+  while IFS= read -r f; do
+    grep -qxF -- "$f" "$seen" && continue
+    echo "$f" >> "$seen"
+    name="$(basename "$f" .jsonl)"
+    "$PANE" open omp "${root:0:8}-$name" "omp $name" "$f" "$pid" omp >/dev/null 2>&1
+  done < <(find "$dir" -maxdepth 1 -name '*.jsonl' -newer "$stamp" 2>/dev/null)
+}
+
+while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt 43200 ]; do
+  discover_"$agent"
+  sleep 1
+done
+exit 0

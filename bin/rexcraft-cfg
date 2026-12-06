@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# rexcraft-cfg <dotted-key>|--refresh — print one runtime setting as JSON (null when missing) from a cache; always exits 0
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=../scripts/lib.sh
+. "$ROOT/scripts/lib.sh"
+
+arg="${1:-}"
+[ -n "$arg" ] || exit 0
+
+if [ -n "${REXCRAFT_RUNTIME:-}" ]; then
+  cache="$REXCRAFT_RUNTIME"
+else
+  dir="${TMPDIR:-/tmp}/rexcraft-panes-$(id -u)"
+  dir="${dir//\/\///}"
+  cache="$dir/runtime.json"
+fi
+
+rebuild() {
+  local rex cfg tmp="$cache.tmp.$$"
+  rex="$(find_rex 2>/dev/null)" || return 0
+  cfg="$(cfg_file)"
+  mkdir -m 700 "$dir" 2>/dev/null
+  if "$rex" do "$ROOT/scripts/cfg.lua" get=runtime config="$cfg" > "$tmp" 2>/dev/null && jq -e 'type=="object"' "$tmp" >/dev/null 2>&1; then
+    mv -f "$tmp" "$cache"
+  else
+    rm -f "$tmp"
+  fi
+}
+
+stale() {
+  local cfg
+  [ -s "$cache" ] || return 0
+  cfg="$(cfg_file)"
+  [ -e "$cfg" ] && [ "$cfg" -nt "$cache" ] && return 0
+  [ "$ROOT/lua/rexcraft/config.lua" -nt "$cache" ]
+}
+
+if [ "$arg" = "--refresh" ]; then
+  [ -n "${REXCRAFT_RUNTIME:-}" ] || rebuild
+  exit 0
+fi
+{ [ -n "${REXCRAFT_RUNTIME:-}" ] || ! stale; } || rebuild
+out="$(jq -c --arg k "$arg" 'getpath($k | split("."))' "$cache" 2>/dev/null)"
+printf '%s\n' "${out:-null}"
+exit 0

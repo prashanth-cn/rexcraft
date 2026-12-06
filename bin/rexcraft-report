@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# rexcraft-report <agent> <id> [--cwd DIR] [--pid PID] [--again] — report a conversation to Rex (OSC 7577 Program Resume); quiet, always exits 0
+set -u
+ROOT="$(cd -P "$(dirname "$0")/.." && pwd -P)"
+# shellcheck source=../scripts/lib.sh
+. "$ROOT/scripts/lib.sh"
+
+agent="${1:-}" id="${2:-}"
+[ -n "$agent" ] && [ -n "$id" ] || exit 0
+shift 2
+cwd="" pid="" again=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --cwd) cwd="${2:-}"; shift ;;
+    --pid) pid="${2:-}"; shift ;;
+    --again) again=1 ;;
+  esac
+  shift
+done
+
+case "$agent" in
+  agy) argv=(agy --conversation "$id") ;;
+  codex) argv=(codex resume "$id") ;;
+  copilot) argv=(copilot --resume "$id") ;;
+  droid) argv=(droid --resume "$id") ;;
+  omp) argv=(omp --resume "$id") ;;
+  pi) argv=(pi --session "$id") ;;
+  opencode) argv=(opencode --session "$id") ;;
+  *) exit 0 ;;
+esac
+case "$agent" in
+  opencode) printf '%s' "$id" | grep -Eq '^[A-Za-z0-9_-]{1,128}$' || exit 0 ;;
+  *) printf '%s' "$id" | grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' || exit 0 ;;
+esac
+
+[ -n "${REX_BLOCK:-}" ] || exit 0
+
+[ -n "$pid" ] || pid="${REXCRAFT_AGENT_PID:-}"
+[ -n "$pid" ] || pid="$(find_agent_pid "$agent")" || exit 0
+case "$pid" in ''|*[!0-9]*) exit 0 ;; esac
+
+# some agents hide OSC7577_TOKEN from hooks: take it from the nearest ancestor whose environment has our REX_BLOCK
+recover_token() {
+  local p="$1" i=0
+  while [ "$i" -lt 12 ] && [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null; do
+    ps -Eww -o command= -p "$p" 2>/dev/null | tr ' ' '\n' | awk -v b="REX_BLOCK=$REX_BLOCK" '
+      $0 == b { ok = 1 }
+      index($0, "OSC7577_TOKEN=") == 1 && t == "" { t = substr($0, 15) }
+      END { if (ok && t != "") print t }' | head -n 1 | { read -r found && printf '%s' "$found"; } && return 0
+    p="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')"
+    i=$((i + 1))
+  done
+  return 1
+}
+token="${OSC7577_TOKEN:-}"
+[ -n "$token" ] || token="$(recover_token "$pid")" || exit 0
+[ -n "$token" ] || exit 0
+
+tty_dev=""
+if [ -n "${REXCRAFT_REPORT_TTY:-}" ]; then
+  tty_dev="$REXCRAFT_REPORT_TTY"
+else
+  t=$(ps -o tty= -p "$pid" 2>/dev/null | tr -d ' ')
+  if [ -n "$t" ] && [ "$t" != "??" ] && [ -w "/dev/$t" ]; then
+    tty_dev="/dev/$t"
+  elif [ -w /dev/tty ] 2>/dev/null; then
+    tty_dev=/dev/tty
+  fi
+fi
+[ -n "$tty_dev" ] || exit 0
+
+state="${TMPDIR:-/tmp}/rexcraft-hooks-$(id -u)"
+state="${state//\/\///}"
+mkdir -m 700 "$state" 2>/dev/null
+marker="$state/report-$(printf %s "$agent-$id-$REX_BLOCK-$pid" | tr -cd 'A-Za-z0-9-')"
+[ -e "$marker" ] && [ -z "$again" ] && exit 0
+
+b64() { printf '%s' "$1" | base64 | tr -d '\r\n'; }
+args=""
+for a in "${argv[@]}"; do args="${args:+$args,}$(b64 "$a")"; done
+body="pid=${pid}:time=$(date +%s):argv=${args}"
+if [ -n "$cwd" ] && [ "${cwd#/}" != "$cwd" ]; then
+  body="${body}:cwd=$(b64 "$cwd")"
+fi
+mac="$(printf '%s:%s' "$body" "$token" | sha256)"
+printf '\033]7577;%s:mac=%s\033\\' "$body" "$mac" >> "$tty_dev" 2>/dev/null || exit 0
+: > "$marker"
+exit 0

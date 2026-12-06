@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+# rexcraft-hook <agent> <event> — one entry point for agent hooks and extensions; quiet, always exits 0
+#   events: session-start, pre-invocation (agy), report (re-reports resume only), context (prints the rules text); copilot reports and labels only
+set -u
+SELF="$(cd -P "$(dirname "$0")/.." && pwd -P)"
+ROOT="${REXCRAFT_DIR:-$SELF}"
+# shellcheck source=../scripts/lib.sh
+. "$SELF/scripts/lib.sh"
+
+REPORT_SKIP=""
+WATCHERS="codex omp"
+NEEDS_TTY="codex" # hooks run in a shared daemon (no tty, stale REX_BLOCK) unless codex was started with --no-daemon
+REX_HOOK_NATIVE="claude codex" # rex skill setup installs its own SessionStart hook for these
+
+AGENT="${1:-}" EVENT="${2:-}"
+STATE="${TMPDIR:-/tmp}/rexcraft-hooks-$(id -u)"
+STATE="${STATE//\/\///}"
+PANE="${REXCRAFT_PANE:-$ROOT/bin/rexcraft-pane}"
+CFG="$ROOT/bin/rexcraft-cfg"
+
+empty() { [ "$AGENT" = agy ] && printf '{}\n'; return 0; }
+drain() { [ "$EVENT" = context ] || cat >/dev/null 2>&1; }
+clean() { tr -d '\000-\037\177'; }
+cfgv() { [ -x "$CFG" ] && "$CFG" "$1" 2>/dev/null; }
+has() { case " $1 " in *" $2 "*) return 0 ;; esac; return 1; }
+once() { # marker-name: true the first time only
+  local m
+  m="$STATE/$(printf %s "$1" | tr -cd 'A-Za-z0-9-')"
+  [ -e "$m" ] && return 1
+  : > "$m"
+}
+
+[ -n "$AGENT" ] || { drain; empty; exit 0; }
+case "$EVENT" in
+  session-start|pre-invocation|report|context) ;;
+  *) drain; empty; exit 0 ;;
+esac
+if ! command -v jq >/dev/null 2>&1 || [ -z "${REX_BLOCK:-}" ]; then
+  drain
+  empty
+  exit 0
+fi
+
+PAYLOAD=""
+[ "$EVENT" = context ] || PAYLOAD="$(cat 2>/dev/null || true)"
+mkdir -m 700 "$STATE" 2>/dev/null
+if [ -n "${REXCRAFT_HOOK_DEBUG:-}" ]; then
+  printf '%s' "$PAYLOAD" > "$STATE/$AGENT-$EVENT.json" 2>/dev/null || true
+fi
+
+field() { printf '%s' "$PAYLOAD" | jq -r "$1 // empty" 2>/dev/null | clean || true; }
+case "$AGENT" in
+  agy)
+    ID="$(field '.rootConversationId // .conversationId')"
+    SUB="$(field '.conversationId')"
+    CWD="$(field '.cwd // .workspacePaths[0]?')"
+    TRANSCRIPT="$(field '.transcriptPath')"
+    PID=""
+    ;;
+  copilot)
+    ID="$(field '.sessionId')"
+    SUB=""
+    CWD="$(field '.cwd')"
+    TRANSCRIPT=""
+    PID=""
+    ;;
+  *)
+    ID="$(field '.session_id')"
+    SUB=""
+    CWD="$(field '.cwd')"
+    TRANSCRIPT="$(field '.transcript_path')"
+    PID="$(field '.pid')"
+    ;;
+esac
+AGENT_PID="${PID:-${REXCRAFT_AGENT_PID:-}}"
+[ -n "$AGENT_PID" ] || AGENT_PID="$(find_agent_pid "$AGENT" 2>/dev/null || true)"
+if has "$NEEDS_TTY" "$AGENT" && [ -z "${REXCRAFT_AGENT_PID:-}" ] && [ -z "${REXCRAFT_REPORT_TTY:-}" ]; then
+  tty_name=""
+  [ -n "$AGENT_PID" ] && tty_name="$(ps -o tty= -p "$AGENT_PID" 2>/dev/null | tr -d ' ')"
+  case "$tty_name" in ''|'?'|'??') empty; exit 0 ;; esac
+fi
+REX_BIN="$(find_rex 2>/dev/null || true)"
+
+rex_session_start() {
+  local out
+  has "$REX_HOOK_NATIVE" "$AGENT" && return 0
+  [ -n "$REX_BIN" ] || return 0
+  out="$("$REX_BIN" __internal session-start --agent "$AGENT" 2>/dev/null)" || return 0
+  printf '%s' "$out"
+}
+
+context_text() {
+  local rules="$ROOT/rules/rexcraft.md" rex_ctx="" rules_ctx="" who=""
+  rex_ctx="$(rex_session_start)"
+  if [ "$(cfgv "agents.$AGENT.panes")" != false ] && [ -f "$rules" ]; then
+    [ -n "$REX_BIN" ] && who="$("$REX_BIN" whoami --json 2>/dev/null | jq -r '"session=\(.session_id) window=\(.window_id) block=\(.block_id)"' 2>/dev/null | clean || true)"
+    rules_ctx="$(awk 'NR==1&&$0=="---"{f=1;next} f&&$0=="---"{f=0;next} !f{if(!p&&$0=="")next; p=1; print}' "$rules")"
+    if [ -n "$who" ] || [ -z "$rex_ctx" ]; then
+      rules_ctx="$(printf '%s\n\nRex: %s' "$rules_ctx" "${who:-block=$REX_BLOCK}")"
+    fi
+  fi
+  if [ -n "$rex_ctx" ] && [ -n "$rules_ctx" ]; then
+    printf '%s\n\n%s\n' "$rex_ctx" "$rules_ctx"
+  elif [ -n "$rex_ctx" ]; then
+    printf '%s\n' "$rex_ctx"
+  elif [ -n "$rules_ctx" ]; then
+    printf '%s\n' "$rules_ctx"
+  fi
+}
+
+report() {
+  [ -n "$ID" ] || return 0
+  has "$REPORT_SKIP" "$AGENT" && return 0
+  [ -x "$ROOT/bin/rexcraft-report" ] || return 0
+  local a=("$AGENT" "$ID")
+  [ -n "$CWD" ] && a+=(--cwd "$CWD")
+  [ -n "$PID" ] && a+=(--pid "$PID")
+  [ "$EVENT" = report ] && a+=(--again)
+  "$ROOT/bin/rexcraft-report" "${a[@]}" >/dev/null 2>&1 || true
+}
+
+label() {
+  [ -n "$ID" ] && [ -n "$CWD" ] && [ -n "$REX_BIN" ] || return 0
+  [ "$(cfgv labels)" = false ] && return 0
+  once "label-$AGENT-$ID-$REX_BLOCK" || return 0
+  local cur
+  cur="$("$REX_BIN" block inspect "$REX_BLOCK" --json 2>/dev/null | jq -r '.block.label // empty' 2>/dev/null || true)"
+  if [ -z "$cur" ] || [ "$cur" = shell ]; then
+    "$REX_BIN" api call -s "$REX_BLOCK" session.set_block_label \
+      "$(jq -cn --arg b "$REX_BLOCK" --arg l "$AGENT · $(basename -- "$CWD")" '{block_id:$b, label:$l}')" \
+      >/dev/null 2>&1 || true
+  fi
+}
+
+watcher() {
+  has "$WATCHERS" "$AGENT" && [ -x "$ROOT/bin/rexcraft-watch" ] || return 0
+  [ "$(cfgv "agents.$AGENT.panes")" = false ] && return 0
+  [ "$(cfgv "agents.$AGENT.watch")" = '"off"' ] && return 0
+  nohup "$ROOT/bin/rexcraft-watch" "$AGENT" "$ID" "$AGENT_PID" "$TRANSCRIPT" >/dev/null 2>&1 &
+}
+
+# an agy subagent conversation gets one watch-only pane that follows its transcript
+watch_subagent() {
+  local hint title
+  case "$(cfgv agents.agy.watch)" in '"split"'|'"tab"'|'"float"') ;; *) return 0 ;; esac
+  [ -n "$SUB" ] && [ -n "$ID" ] && [ "$SUB" != "$ID" ] && [ -f "$TRANSCRIPT" ] || return 0
+  [ -x "$PANE" ] || return 0
+  once "sub-$SUB-$REX_BLOCK" || return 0
+  hint="$(head -n 5 "$TRANSCRIPT" 2>/dev/null | jq -r 'select(.type == "SYSTEM_MESSAGE") | .content | capture("content=(?<t>[^\n]*)").t' 2>/dev/null | head -n 1 | clean | cut -c1-40)"
+  title="agy subagent ${hint:-${SUB:0:8}}"
+  nohup "$PANE" open agy "$SUB" "$title" "$TRANSCRIPT" "$AGENT_PID" agy >/dev/null 2>&1 &
+}
+
+find "$STATE" -type f -mtime +1 -delete 2>/dev/null
+
+case "$EVENT" in
+  session-start)
+    report
+    label
+    watcher
+    text=""
+    case "$AGENT" in agy|codex|droid) text="$(context_text)" ;; esac
+    case "$AGENT" in
+      agy)
+        if [ -n "$text" ]; then jq -cn --arg m "$text" '{injectSteps:[{systemMessage:{systemMessage:$m}}]}'; else printf '{}\n'; fi
+        ;;
+      codex|droid)
+        [ -n "$text" ] && jq -cn --arg m "$text" '{hookSpecificOutput:{hookEventName:"SessionStart",additionalContext:$m}}'
+        ;;
+    esac
+    ;;
+  pre-invocation)
+    if [ "$AGENT" = agy ]; then
+      report
+      watch_subagent
+      printf '{}\n'
+    fi
+    ;;
+  report)
+    report
+    ;;
+  context)
+    context_text
+    ;;
+esac
+exit 0
