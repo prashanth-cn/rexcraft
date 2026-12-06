@@ -44,8 +44,12 @@ eq "$("$CG" agents.codex.panes)" false "cfg cache"
 "$RC" settings set agents.codex.watch split >/dev/null 2>&1
 "$RC" settings set subagents.close_after 60 >/dev/null 2>&1
 "$RC" settings set guardian.ports off >/dev/null 2>&1
+"$RC" settings set dispatch.auto_close 30 >/dev/null 2>&1
+eq "$("$RC" settings get dispatch.auto_close)" 30 "get dispatch.auto_close"
+"$CG" --refresh
+eq "$("$CG" dispatch.auto_close)" 30 "cfg cache dispatch.auto_close"
 L="$("$RC" settings list)"
-for k in agents.codex.panes agents.codex.watch subagents.close_after guardian.ports; do
+for k in agents.codex.panes agents.codex.watch subagents.close_after guardian.ports dispatch.auto_close; do
   printf '%s\n' "$L" | awk -F'\t' -v k="$k" '$1==k && $2 ~ /\*$/ {f=1} END {exit !f}' || bad "list marks $k"
 done
 printf '%s\n' "$L" | awk -F'\t' '$1=="guardian.labels" && $2 ~ /\*$/ {f=1} END {exit f}' || bad "list marks an unset key"
@@ -135,7 +139,7 @@ if command -v script >/dev/null 2>&1; then
   burst 20 '\033[B'
   eq "$(cursor_row)" "Resume droid" "tui: 20 downs sent in one burst land on row 20"
   burst 30 '\033[B'
-  eq "$(cursor_row)" "OpenCode: opens Rex panes" "tui: 30 downs in one burst wrap past the 27 rows to row 4"
+  eq "$(cursor_row)" "Codex: opens Rex panes" "tui: 30 downs in one burst wrap past the 28 rows to row 3"
   tui 'jjjjjjjjjjjjjjjjjjjjkkkkkjjq'
   eq "$(cursor_row)" "Git tab in project workspaces" "tui: mixed j and k burst (20 down, 5 up, 2 down = row 17)"
 else

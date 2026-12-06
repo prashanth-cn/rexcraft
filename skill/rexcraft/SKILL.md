@@ -17,7 +17,7 @@ Agent keys for `agent=` (or `default`, or `self`): `agy`, `agy_plan`, `claude`, 
 
 | Action | Arguments | Purpose |
 | :--- | :--- | :--- |
-| `agent_dispatch` | `agent?` (default `self`: your own harness; from a plain shell, `default`), `placement?`, `prompt?`, `label?`, `cwd?`, `worktree?`, `host?` | Start an agent. `placement`: `split_right`, `split_below`, `float`, `new_tab`, `new_session`, `worktree_tab`, `swarm:<key>` or `remote:<host>`. `host=<host>` replaces `placement`. Without `placement`, a picker opens |
+| `agent_dispatch` | `agent?` (default `self`: your own harness; from a plain shell, `default`), `placement?`, `prompt?`, `label?`, `cwd?`, `worktree?`, `host?`, `auto_close?` (`off`, `on`, or seconds; follows `dispatch.auto_close` when a prompt is given) | Start an agent. `placement`: `split_right`, `split_below`, `float`, `new_tab`, `new_session`, `worktree_tab`, `swarm:<key>` or `remote:<host>`. `host=<host>` replaces `placement`. Without `placement`, a picker opens |
 | `swarm_grid` | `swarm?` (`grid`, `stack` or any configured swarm), `agent?`, `cwd?`, `label?` | Open a worker tab of one agent |
 | `mission_control` | none | Switcher across all sessions, most urgent first. Without a UI it returns `entries` (session, window, block, label, app, state, kind) |
 | `agent_remote` | `host?`, `agent?` | Open an agent session on a remote host (`host` is a name from `rex hosts`) |

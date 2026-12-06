@@ -3,6 +3,7 @@
 local util = require("rexcraft.util")
 local config = require("rexcraft.config")
 local floats = require("rexcraft.floats")
+local rules = require("rexcraft.guardian_rules")
 
 local M = {}
 
@@ -322,6 +323,7 @@ function M.setup()
       cwd       = "string?",
       worktree  = "string?",
       host      = "string?",
+      auto_close = "string?",
     },
     run = function(ctx, args)
       local interactive = util.interactive(ctx)
@@ -417,6 +419,28 @@ function M.setup()
 
       local label = args.label or (a.label .. " · " .. (wt_branch or util.basename(dir)))
       local cmd = M.build_cmd(a, prompt, placement:match("^remote:") ~= nil)
+      local auto_close_delay = nil
+      if a.cmd and not placement:match("^remote:") then
+        auto_close_delay = rules.resolve_auto_close(args.auto_close, (cfg.dispatch or {}).auto_close, prompt ~= nil and prompt ~= "")
+      end
+
+      local function arm_result(res)
+        if auto_close_delay == nil or type(res) ~= "table" then return res end
+        local pdir = rules.auto_close_path():match("^(.*)/[^/]+$")
+        if pdir and pdir ~= "" then util.exec({ "mkdir", "-p", "-m", "700", pdir }, { timeout = 2 }) end
+        local ids = {}
+        if type(res.block_ids) == "table" then
+          for _, id in ipairs(res.block_ids) do ids[#ids + 1] = id end
+        elseif type(res.block_id) == "string" then
+          ids[#ids + 1] = res.block_id
+        elseif type(res.initial_windows) == "table" then
+          for _, w in ipairs(res.initial_windows) do
+            for _, id in ipairs(w.block_ids or {}) do ids[#ids + 1] = id end
+          end
+        end
+        for _, id in ipairs(ids) do rules.arm_auto_close(nil, id, auto_close_delay) end
+        return res
+      end
 
       if placement == "split_right" or placement == "split_below" then
         local split_args = {
@@ -429,10 +453,10 @@ function M.setup()
         if ctx.block_id then split_args.anchor_id = ctx.block_id end
         local res, err = rex.session.new_split(split_args)
         if err ~= nil then error("rexcraft: split failed: " .. tostring(err), 0) end
-        return res
+        return arm_result(res)
 
       elseif placement == "float" then
-        return floats.open_float(ctx, { label = label, cwd = dir, command = cmd, bounds = cfg.floats.agent })
+        return arm_result(floats.open_float(ctx, { label = label, cwd = dir, command = cmd, bounds = cfg.floats.agent }))
 
       elseif placement == "new_tab" then
         local res, err = rex.session.new_window{
@@ -441,7 +465,7 @@ function M.setup()
           layout = util.block{ label = label, cwd = dir, command = cmd },
         }
         if err ~= nil then error("rexcraft: new_window failed: " .. tostring(err), 0) end
-        return res
+        return arm_result(res)
 
       elseif placement:match("^swarm:") then
         local res, err = rex.session.new_window{
@@ -450,7 +474,7 @@ function M.setup()
           layout = M.swarm_layout(placement:sub(7), resolved_key, dir),
         }
         if err ~= nil then error("rexcraft: swarm tab failed: " .. tostring(err), 0) end
-        return res
+        return arm_result(res)
 
       elseif placement == "new_session" then
         local s_name = args.label
@@ -476,7 +500,7 @@ function M.setup()
         if ctx.client_id then
           rex.client.queue("session.select", { session_id = created.session_id })
         end
-        return created
+        return arm_result(created)
       end
 
       local host = placement:sub(8)

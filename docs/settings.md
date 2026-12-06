@@ -16,6 +16,7 @@ The settings screen, the `rexcraft settings` command and the `config.lua` file. 
 | `workspace.git` | on | Git tab in project workspaces |
 | `resume.<name>` | on | rexcraft's resume rules: agy, omp, droid, nvim, lazygit, htop, npm_dev |
 | `shell.browser` `shell.aliases` | on | `BROWSER="rex open"`, and the `rdo rls ropen rcap` aliases |
+| `dispatch.auto_close` | off | Seconds before a finished prompted `agent_dispatch` pane closes (`off`, `0`, `10`, `30`, `60`, `300`) |
 
 ## Configure
 

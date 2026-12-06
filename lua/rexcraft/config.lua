@@ -105,6 +105,7 @@ M.defaults = {
     add = {},
   },
   subagents = { watch = "off", close_after = 30 },
+  dispatch = { auto_close = "off" },
   resume = { agy = true, omp = true, droid = true, nvim = true, lazygit = true, htop = true, npm_dev = true },
   shell = { browser = true, aliases = true },
   bindings = BINDINGS,
@@ -194,6 +195,7 @@ M.HARNESSES = {
   pi = { watch = false }, omp = { watch = true }, copilot = { watch = false }, droid = { watch = false },
 }
 M.WATCH = { "off", "split", "tab", "float" }
+M.AUTO_CLOSE = { "off", 0, 10, 30, 60, 300 }
 
 function M.get_path(t, key)
   for part in tostring(key):gmatch("[^.]+") do
@@ -251,6 +253,7 @@ function M.settings_schema(cfg)
   end
   row("shell.browser", "Shell", "BROWSER set to rex open", BOOL, true)
   row("shell.aliases", "Shell", "Aliases rdo, rls, ropen, rcap", BOOL, true)
+  row("dispatch.auto_close", "Dispatch", "Auto-close finished dispatched panes", M.AUTO_CLOSE, "off")
   return rows
 end
 
@@ -291,6 +294,7 @@ function M.runtime(cfg)
     close_after = cfg.subagents.close_after,
     watch_bounds = cfg.floats.watch,
     labels = cfg.guardian.labels == true,
+    dispatch = { auto_close = cfg.dispatch.auto_close },
     shell = { browser = cfg.shell.browser == true, aliases = cfg.shell.aliases == true },
   }
 end

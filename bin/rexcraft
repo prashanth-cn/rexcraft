@@ -93,7 +93,7 @@ apply() { # key, or --all
       [ -f "$ROOT/scripts/integrations.sh" ] && bash "$ROOT/scripts/integrations.sh" sync ;;
   esac
   case "$1" in
-    guardian.*|--all)
+    guardian.*|dispatch.*|--all)
       if bash "$ROOT/scripts/guardian-ctl.sh" status >/dev/null 2>&1; then bash "$ROOT/scripts/guardian-ctl.sh" restart >/dev/null 2>&1; fi ;;
   esac
   case "$1" in shell.*|--all) echo "applies to new shells" ;; esac

@@ -21,6 +21,7 @@ local XDG = os.getenv("XDG_CACHE_HOME")
 local CACHE_DIR = ((XDG and XDG ~= "") and XDG or (util.HOME .. "/.cache")) .. "/rexcraft"
 local STATUS_PATH = CACHE_DIR .. "/guardian-status.json"
 local CLOSED_PATH = history.path()
+local AUTO_CLOSE_PATH = rules.auto_close_path()
 rex.exec({ "mkdir", "-p", "-m", "700", CACHE_DIR }, { env = util.EXEC_ENV, timeout = 2 })
 
 local NOTABLE = {}
@@ -51,6 +52,7 @@ local live_blocks = {}     -- block_id -> window_id
 local closed_by_win = {}   -- block_id -> ts (blocks already saved as part of a closed window)
 local active_window = {}   -- session_id -> active window_id
 local view_timers = {}     -- session_id -> debounce timer
+local auto_close_timers = {} -- block_id -> close countdown timer
 local branch_cache = {}    -- dir -> { branch, ts }
 local branch_count = 0
 
@@ -319,6 +321,39 @@ local function status_key(id)
   return (type(id) == "string") and id or ""
 end
 
+local function cancel_auto_close(bid)
+  if bid and auto_close_timers[bid] then
+    auto_close_timers[bid]:cancel()
+    auto_close_timers[bid] = nil
+  end
+end
+
+local function handle_auto_close(sid, bid, b, ev_id, rec)
+  if status_key(ev_id) ~= "" then return end
+  local armed = rules.read_auto_close(AUTO_CLOSE_PATH)[bid]
+  if not armed then return end
+  local action = rules.auto_close_action(type(rec) == "table" and rec.state or nil, b.seen_working)
+  if action == "working" then
+    b.seen_working = true
+    cancel_auto_close(bid)
+  elseif action == "cancel" then
+    cancel_auto_close(bid)
+  elseif action == "schedule" then
+    cancel_auto_close(bid)
+    local delay = math.max(0, tonumber(armed.delay) or 0)
+    auto_close_timers[bid] = rex.after(delay, function()
+      auto_close_timers[bid] = nil
+      local cur = blocks[bid]
+      if not cur then return end
+      local root = cur.status and cur.status[""]
+      if not (type(root) == "table" and tostring(root.state or ""):lower() == "done") then return end
+      if not rules.read_auto_close(AUTO_CLOSE_PATH)[bid] then return end
+      rules.disarm_auto_close(AUTO_CLOSE_PATH, bid)
+      rex.call("block.close", { session_id = cur.session_id or sid, block_id = bid, undoable = true })
+    end)
+  end
+end
+
 -- Event handlers ------------------------------------------------------------
 
 rex.on("terminal.pwd_changed", function(ctx, ev)
@@ -348,13 +383,18 @@ end)
 rex.on("terminal.program_status_changed", function(ctx, ev)
   local b = ensure_block(ctx.session_id, ctx.block_id)
   b.status[status_key(ev.id)] = ev.record or {}
+  handle_auto_close(ctx.session_id, ctx.block_id, b, ev.id, ev.record)
   schedule_flush()
 end)
 
 rex.on("terminal.program_status_removed", function(ctx, ev)
   local b = blocks[ctx.block_id]
   if not b then return end
-  for _, id in ipairs(ev.ids or {}) do b.status[status_key(id)] = nil end
+  for _, id in ipairs(ev.ids or {}) do
+    local k = status_key(id)
+    b.status[k] = nil
+    if k == "" then cancel_auto_close(ctx.block_id) end
+  end
   schedule_flush()
 end)
 
@@ -393,6 +433,8 @@ rex.on("block_closed", function(ctx, ev)
     if snap then record_closed(snap) end
   end
   live_blocks[bid] = nil
+  cancel_auto_close(bid)
+  rules.disarm_auto_close(AUTO_CLOSE_PATH, bid)
   if b then
     blocks[bid] = nil
     schedule_flush()
@@ -414,6 +456,8 @@ rex.on("session_destroyed", function(ctx, ev)
   for bid, b in pairs(blocks) do
     if b.session_id == sid then
       live_blocks[bid] = nil
+      cancel_auto_close(bid)
+      rules.disarm_auto_close(AUTO_CLOSE_PATH, bid)
       blocks[bid] = nil
     end
   end
@@ -450,7 +494,11 @@ local function hydrate()
         if type(ports) == "table" then set_ports(b, ports.ports, ports.processes) end
         local st = rex.block.call(util.TERMINAL, "program_status", { session_id = sid, block_id = bid })
         if type(st) == "table" then
-          for _, rec in ipairs(st.records or {}) do b.status[status_key(rec.id)] = rec end
+          for _, rec in ipairs(st.records or {}) do
+            local k = status_key(rec.id)
+            b.status[k] = rec
+            if k == "" and tostring(rec.state or ""):lower() == "working" then b.seen_working = true end
+          end
         end
         fetch_resume(sid, bid)
         update_labels(sid, bid)
@@ -458,6 +506,9 @@ local function hydrate()
       end
     end
   end
+  local ac_map = rules.read_auto_close(AUTO_CLOSE_PATH)
+  local pruned_ac, ac_changed = rules.prune_auto_close(ac_map, live_blocks)
+  if ac_changed then rules.write_auto_close(AUTO_CLOSE_PATH, pruned_ac) end
   return count
 end
 
